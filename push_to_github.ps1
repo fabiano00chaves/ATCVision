@@ -206,20 +206,18 @@ $pushExit = 1
 try {
     $env:GIT_TERMINAL_PROMPT = "0"
     $env:GCM_INTERACTIVE = "never"
-    $env:GIT_CONFIG_COUNT = "2"
-    $env:GIT_CONFIG_KEY_0 = "credential.helper"
-    $env:GIT_CONFIG_VALUE_0 = ""
-    $env:GIT_CONFIG_KEY_1 = "http.${cleanRepoUrl}.extraheader"
-    $env:GIT_CONFIG_VALUE_1 = "Authorization: Basic $basicAuth"
+    $env:GIT_CONFIG_COUNT = "1"
+    $env:GIT_CONFIG_KEY_0 = "http.${cleanRepoUrl}.extraheader"
+    $env:GIT_CONFIG_VALUE_0 = "Authorization: Basic $basicAuth"
 
     if ($Force) {
-        & git push --force origin $branch
+        & git -c credential.helper= push --force origin $branch
     } else {
-        & git push -u origin $branch
+        & git -c credential.helper= push -u origin $branch
     }
     $pushExit = $LASTEXITCODE
 } finally {
-    Remove-Item Env:GIT_TERMINAL_PROMPT, Env:GCM_INTERACTIVE, Env:GIT_CONFIG_COUNT, Env:GIT_CONFIG_KEY_0, Env:GIT_CONFIG_VALUE_0, Env:GIT_CONFIG_KEY_1, Env:GIT_CONFIG_VALUE_1 -ErrorAction SilentlyContinue
+    Remove-Item Env:GIT_TERMINAL_PROMPT, Env:GCM_INTERACTIVE, Env:GIT_CONFIG_COUNT, Env:GIT_CONFIG_KEY_0, Env:GIT_CONFIG_VALUE_0 -ErrorAction SilentlyContinue
     $token = $null
     $basicAuth = $null
     [System.GC]::Collect()
