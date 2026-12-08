@@ -23,9 +23,10 @@ import {
   Zap,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { ARVORES } from '@/lib/labels'
 import { FunctionalLocationInput } from './FunctionalLocationInput'
 
-export const ARVORES = ['BOF1', 'SLM1', 'CCS1', 'CCS2', 'CCS3', 'PCC1', 'COM0'] as const
+export { ARVORES }
 export const TURNOS = ['Turno A', 'Turno B', 'Turno C', 'Turno D'] as const
 
 export type DashboardPeriodPreset =
@@ -209,21 +210,7 @@ export function DashboardFilterBar({
     setActivePeriod('all')
     setCustomStart('')
     setCustomEnd('')
-    onChange({
-      preset_id: undefined,
-      start: undefined,
-      end: undefined,
-      fl_prefixes: undefined,
-      arvores: undefined,
-      specialties: undefined,
-      turnos: undefined,
-      planning_groups: undefined,
-      only_pane: undefined,
-      only_jump: undefined,
-      only_relevant: undefined,
-      only_analyze: undefined,
-      q: undefined,
-    })
+    onChange({})
   }
 
   // Count active filters (excluding period if set to standard)
@@ -232,10 +219,20 @@ export function DashboardFilterBar({
     (filters.arvores?.length || 0) +
     (filters.specialties?.length || 0) +
     (filters.turnos?.length || 0) +
+    (filters.planning_groups?.length || 0) +
+    (filters.tipos?.length || 0) +
+    (filters.status_atc?.length || 0) +
+    (filters.prioridade_atc?.length || 0) +
+    (filters.document_ids?.length || 0) +
     (filters.only_pane ? 1 : 0) +
     (filters.only_jump ? 1 : 0) +
     (filters.only_relevant ? 1 : 0) +
     (filters.only_analyze ? 1 : 0) +
+    (filters.only_meeting ? 1 : 0) +
+    (filters.q ? 1 : 0) +
+    (filters.nota ? 1 : 0) +
+    (filters.ordem ? 1 : 0) +
+    (filters.fl_desc ? 1 : 0) +
     (filters.start || filters.end ? 1 : 0)
 
   // Format date range for display
@@ -727,6 +724,34 @@ export function DashboardFilterBar({
             <Badge variant="secondary" className="gap-1 py-0 px-1.5 text-[10px] bg-purple-500/10 text-purple-600 border-purple-500/30">
               <span>P/ Análise</span>
               <button type="button" onClick={() => toggleFlag('only_analyze')} className="ml-0.5">
+                <X className="size-2.5" />
+              </button>
+            </Badge>
+          )}
+          {filters.only_meeting && (
+            <Badge variant="secondary" className="gap-1 py-0 px-1.5 text-[10px] bg-violet-500/10 text-violet-600 border-violet-500/30">
+              <span>Pauta Reunião</span>
+              <button
+                type="button"
+                onClick={() => onChange({ ...filters, only_meeting: undefined })}
+                className="ml-0.5"
+              >
+                <X className="size-2.5" />
+              </button>
+            </Badge>
+          )}
+          {filters.turnos?.map((tur) => (
+            <Badge key={tur} variant="secondary" className="gap-1 py-0 px-1.5 text-[10px] bg-background border">
+              <span>{tur}</span>
+              <button type="button" onClick={() => toggleTurno(tur)} className="text-muted-foreground hover:text-destructive ml-0.5">
+                <X className="size-2.5" />
+              </button>
+            </Badge>
+          ))}
+          {filters.q && (
+            <Badge variant="secondary" className="gap-1 py-0 px-1.5 text-[10px] bg-background border">
+              <span>Busca: {filters.q}</span>
+              <button type="button" onClick={() => onChange({ ...filters, q: undefined })} className="text-muted-foreground hover:text-destructive ml-0.5">
                 <X className="size-2.5" />
               </button>
             </Badge>

@@ -35,6 +35,11 @@ RUN pip install --no-cache-dir --upgrade pip && \
 # Copy application source code and migrations
 COPY . .
 
+ARG BUILD_COMMIT=local
+ARG BUILD_DATE=
+ENV BUILD_COMMIT=$BUILD_COMMIT \
+    BUILD_DATE=$BUILD_DATE
+
 # Setup entrypoint script for safe non-root volume permissions
 COPY docker-entrypoint.sh /usr/local/bin/
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh

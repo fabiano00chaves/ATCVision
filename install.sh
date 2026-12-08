@@ -31,7 +31,35 @@ if [[ "${EUID}" -ne 0 ]]; then
   exit 1
 fi
 
-clear
+UPDATE_ONLY=false
+ARG_DIR=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --update|-u)
+      UPDATE_ONLY=true
+      shift
+      ;;
+    --dir)
+      ARG_DIR="${2:-}"
+      if [[ -z "${ARG_DIR}" ]]; then
+        echo -e "${RED}[ERRO] A opção --dir exige um caminho válido.${NC}"
+        exit 1
+      fi
+      shift 2
+      ;;
+    -h|--help)
+      echo "Uso: sudo bash $0 [--update] [--dir /opt/atc-vision]"
+      exit 0
+      ;;
+    *)
+      echo -e "${RED}[ERRO] Opção desconhecida: $1${NC}"
+      echo "Uso: sudo bash $0 [--update] [--dir /opt/atc-vision]"
+      exit 1
+      ;;
+  esac
+done
+
+[[ -t 1 ]] && clear || true
 cat << "EOF"
   █████╗ ████████╗ ██████╗    ██╗   ██╗██╗███████╗██╗ ██████╗ ███╗   ██╗
  ██╔══██╗╚══██╔══╝██╔════╝    ██║   ██║██║██╔════╝██║██╔═══██╗████╗  ██║
@@ -130,42 +158,71 @@ if [[ -f "./docker-compose.yml" ]]; then
   INSTALL_DIR="$(pwd)"
 fi
 
-prompt_input "Diretório de instalação [Padrão: ${INSTALL_DIR}]: " INPUT_DIR false
-INSTALL_DIR="${INPUT_DIR:-$INSTALL_DIR}"
+if [[ -n "${ARG_DIR}" ]]; then
+  INSTALL_DIR="${ARG_DIR}"
+elif [[ "${UPDATE_ONLY}" != "true" ]]; then
+  prompt_input "Diretório de instalação [Padrão: ${INSTALL_DIR}]: " INPUT_DIR false
+  INSTALL_DIR="${INPUT_DIR:-$INSTALL_DIR}"
+fi
 
 # Detecção inteligente de instalação preexistente
 IS_EXISTING_INSTALL=false
 INSTALL_ACTION="1"
 EXISTING_PORT="8085"
+EXISTING_DB="atc_vision"
+EXISTING_PG_USER="atc_user"
 EXISTING_EMAIL="admin@vision.fk.adm.br"
 EXISTING_PASS="Admin@Vision2026"
 EXISTING_PG_PASS=""
 EXISTING_JWT=""
+EXISTING_AUTO_LOGIN="false"
+
+read_env_val() {
+  local key="$1"
+  local file="$2"
+  grep -E "^${key}=" "${file}" 2>/dev/null | head -n1 | cut -d'=' -f2- | tr -d '\r\n' || true
+}
 
 if [[ -f "${INSTALL_DIR}/.env" && -f "${INSTALL_DIR}/docker-compose.yml" ]]; then
   IS_EXISTING_INSTALL=true
-  EXISTING_PORT=$(grep -E '^HOST_PORT=' "${INSTALL_DIR}/.env" | cut -d'=' -f2- | tr -d '\r\n' || echo "8085")
-  EXISTING_EMAIL=$(grep -E '^ADMIN_INITIAL_EMAIL=' "${INSTALL_DIR}/.env" | cut -d'=' -f2- | tr -d '\r\n' || echo "admin@vision.fk.adm.br")
-  EXISTING_PASS=$(grep -E '^ADMIN_INITIAL_PASSWORD=' "${INSTALL_DIR}/.env" | cut -d'=' -f2- | tr -d '\r\n' || echo "Admin@Vision2026")
-  EXISTING_PG_PASS=$(grep -E '^POSTGRES_PASSWORD=' "${INSTALL_DIR}/.env" | cut -d'=' -f2- | tr -d '\r\n' || echo "")
-  EXISTING_JWT=$(grep -E '^JWT_SECRET_KEY=' "${INSTALL_DIR}/.env" | cut -d'=' -f2- | tr -d '\r\n' || echo "")
+  EXISTING_PORT=$(read_env_val "HOST_PORT" "${INSTALL_DIR}/.env")
+  EXISTING_PORT="${EXISTING_PORT:-8085}"
+  EXISTING_DB=$(read_env_val "POSTGRES_DB" "${INSTALL_DIR}/.env")
+  EXISTING_DB="${EXISTING_DB:-atc_vision}"
+  EXISTING_PG_USER=$(read_env_val "POSTGRES_USER" "${INSTALL_DIR}/.env")
+  EXISTING_PG_USER="${EXISTING_PG_USER:-atc_user}"
+  EXISTING_EMAIL=$(read_env_val "ADMIN_INITIAL_EMAIL" "${INSTALL_DIR}/.env")
+  EXISTING_EMAIL="${EXISTING_EMAIL:-admin@vision.fk.adm.br}"
+  EXISTING_PASS=$(read_env_val "ADMIN_INITIAL_PASSWORD" "${INSTALL_DIR}/.env")
+  EXISTING_PASS="${EXISTING_PASS:-Admin@Vision2026}"
+  EXISTING_PG_PASS=$(read_env_val "POSTGRES_PASSWORD" "${INSTALL_DIR}/.env")
+  EXISTING_JWT=$(read_env_val "JWT_SECRET_KEY" "${INSTALL_DIR}/.env")
+  EXISTING_AUTO_LOGIN=$(read_env_val "AUTO_LOGIN_ENABLED" "${INSTALL_DIR}/.env")
+  EXISTING_AUTO_LOGIN="${EXISTING_AUTO_LOGIN:-false}"
 
-  echo ""
-  echo -e "${GREEN}==============================================================================${NC}"
-  echo -e "${BOLD}${GREEN}✔ INSTALAÇÃO PREEXISTENTE DO ATC VISION DETECTADA EM: ${INSTALL_DIR}${NC}"
-  echo -e "${GREEN}==============================================================================${NC}"
-  echo -e "Configurações atuais encontradas:"
-  echo -e "  • Porta do Host:     ${CYAN}${EXISTING_PORT:-8085}${NC}"
-  echo -e "  • E-mail Gestor:     ${CYAN}${EXISTING_EMAIL:-admin@vision.fk.adm.br}${NC}"
-  echo -e "  • Banco de Dados:    ${GREEN}Volume Docker 'atc_vision_pgdata' preservado${NC}"
-  echo -e "  • Arquivos e PDFs:   ${GREEN}Volume Docker 'atc_vision_storage' preservado${NC}"
-  echo ""
-  echo -e "${BOLD}Como você deseja prosseguir?${NC}"
-  echo "1) Atualizar aplicação e migrações mantendo todos os dados e credenciais (Recomendado)"
-  echo "2) Reconfigurar parâmetros (Porta, E-mail, SSL) mantendo o banco de dados"
-  echo "3) Reinstalação limpa do zero (ATENÇÃO: apaga banco de dados e arquivos existentes)"
-  prompt_input "Opção [1-3, Padrão 1]: " INSTALL_ACTION false
-  INSTALL_ACTION="${INSTALL_ACTION:-1}"
+  if [[ "${UPDATE_ONLY}" == "true" ]]; then
+    INSTALL_ACTION="1"
+  else
+    echo ""
+    echo -e "${GREEN}==============================================================================${NC}"
+    echo -e "${BOLD}${GREEN}✔ INSTALAÇÃO PREEXISTENTE DO ATC VISION DETECTADA EM: ${INSTALL_DIR}${NC}"
+    echo -e "${GREEN}==============================================================================${NC}"
+    echo -e "Configurações atuais encontradas:"
+    echo -e "  • Porta do Host:     ${CYAN}${EXISTING_PORT}${NC}"
+    echo -e "  • E-mail Gestor:     ${CYAN}${EXISTING_EMAIL}${NC}"
+    echo -e "  • Banco de Dados:    ${GREEN}Volume Docker 'atc_vision_pgdata' preservado${NC}"
+    echo -e "  • Arquivos e PDFs:   ${GREEN}Volume Docker 'atc_vision_storage' preservado${NC}"
+    echo ""
+    echo -e "${BOLD}Como você deseja prosseguir?${NC}"
+    echo "1) Atualizar aplicação e migrações preservando .env, dados e credenciais (Recomendado)"
+    echo "2) Reconfigurar parâmetros (Porta, E-mail, SSL) mantendo o banco de dados"
+    echo "3) Reinstalação limpa do zero (ATENÇÃO: apaga banco de dados e arquivos existentes)"
+    prompt_input "Opção [1-3, Padrão 1]: " INSTALL_ACTION false
+    INSTALL_ACTION="${INSTALL_ACTION:-1}"
+  fi
+elif [[ "${UPDATE_ONLY}" == "true" ]]; then
+  echo -e "${RED}[ERRO] Modo --update selecionado, mas não há instalação preexistente (.env e docker-compose.yml) em ${INSTALL_DIR}.${NC}"
+  exit 1
 fi
 
 if [[ "${INSTALL_ACTION}" == "3" ]]; then
@@ -186,15 +243,21 @@ if [[ "${INSTALL_ACTION}" == "3" ]]; then
   fi
 fi
 
+IS_FAST_UPDATE=false
 if [[ "${IS_EXISTING_INSTALL}" == "true" && "${INSTALL_ACTION}" == "1" ]]; then
-  echo -e "${BLUE}[INFO] Modo atualização ativa: preservando configurações e credenciais existentes.${NC}"
+  IS_FAST_UPDATE=true
+  echo -e "${BLUE}[INFO] Modo atualização ativa: preservando .env, configurações e credenciais existentes.${NC}"
   HOST_PORT="${EXISTING_PORT:-8085}"
+  PG_DB="${EXISTING_DB:-atc_vision}"
+  PG_USER="${EXISTING_PG_USER:-atc_user}"
   ADMIN_EMAIL="${EXISTING_EMAIL:-admin@vision.fk.adm.br}"
   ADMIN_PASS="${EXISTING_PASS:-Admin@Vision2026}"
   SSL_MODE="1"
   GIT_MODE="2"
   REPO_URL="${DEFAULT_REPO_URL}"
 else
+  PG_DB="${EXISTING_DB:-atc_vision}"
+  PG_USER="${EXISTING_PG_USER:-atc_user}"
   prompt_input "Porta HTTP para exposição no Host [Padrão: ${EXISTING_PORT:-8085}]: " INPUT_PORT false
   HOST_PORT="${INPUT_PORT:-${EXISTING_PORT:-8085}}"
 
@@ -245,39 +308,43 @@ echo -e "${CYAN}----------------------------------------------------------------
 echo -e "${BOLD}[1/7] Atualizando repositórios e instalando dependências base...${NC}"
 echo -e "${CYAN}------------------------------------------------------------------------------${NC}"
 
-wait_for_apt_lock
-apt-get update -qq
+if [[ "${IS_FAST_UPDATE}" == "true" ]] && command -v docker &>/dev/null && docker compose version &>/dev/null && command -v git &>/dev/null && command -v curl &>/dev/null; then
+  echo -e "${GREEN}[OK] Modo atualização rápida: dependências base já presentes, pulando apt-get.${NC}"
+else
+  wait_for_apt_lock
+  apt-get update -qq
 
-# Instalar todas as ferramentas base necessárias em um Ubuntu limpo
-apt-get install -y -qq \
-  apt-transport-https \
-  ca-certificates \
-  curl \
-  wget \
-  git \
-  gnupg \
-  lsb-release \
-  software-properties-common \
-  iproute2 \
-  net-tools \
-  openssl \
-  tzdata \
-  locales \
-  qpdf \
-  poppler-utils \
-  tar \
-  gzip \
-  unzip \
-  fuse-overlayfs
+  # Instalar todas as ferramentas base necessárias em um Ubuntu limpo
+  apt-get install -y -qq \
+    apt-transport-https \
+    ca-certificates \
+    curl \
+    wget \
+    git \
+    gnupg \
+    lsb-release \
+    software-properties-common \
+    iproute2 \
+    net-tools \
+    openssl \
+    tzdata \
+    locales \
+    qpdf \
+    poppler-utils \
+    tar \
+    gzip \
+    unzip \
+    fuse-overlayfs
 
-# Configurar Timezone para America/Sao_Paulo (Horário padrão industrial)
-echo -e "${BLUE}[INFO] Ajustando fuso horário para America/Sao_Paulo...${NC}"
-ln -fs /usr/share/zoneinfo/America/Sao_Paulo /etc/localtime
-dpkg-reconfigure -f noninteractive tzdata >/dev/null 2>&1 || true
+  # Configurar Timezone para America/Sao_Paulo (Horário padrão industrial)
+  echo -e "${BLUE}[INFO] Ajustando fuso horário para America/Sao_Paulo...${NC}"
+  ln -fs /usr/share/zoneinfo/America/Sao_Paulo /etc/localtime
+  dpkg-reconfigure -f noninteractive tzdata >/dev/null 2>&1 || true
 
-# Configurar locale UTF-8
-locale-gen pt_BR.UTF-8 en_US.UTF-8 >/dev/null 2>&1 || true
-update-locale LANG=pt_BR.UTF-8 LC_ALL=pt_BR.UTF-8 >/dev/null 2>&1 || true
+  # Configurar locale UTF-8
+  locale-gen pt_BR.UTF-8 en_US.UTF-8 >/dev/null 2>&1 || true
+  update-locale LANG=pt_BR.UTF-8 LC_ALL=pt_BR.UTF-8 >/dev/null 2>&1 || true
+fi
 
 # ------------------------------------------------------------------------------
 # 8. INSTALAÇÃO DO DOCKER ENGINE E DOCKER COMPOSE PLUGIN
@@ -287,33 +354,36 @@ echo -e "${CYAN}----------------------------------------------------------------
 echo -e "${BOLD}[2/7] Verificando e instalando Docker CE e Docker Compose...${NC}"
 echo -e "${CYAN}------------------------------------------------------------------------------${NC}"
 
-if ! command -v docker &> /dev/null || ! docker compose version &> /dev/null; then
-  echo -e "${BLUE}[INFO] Instalando Docker CE oficial...${NC}"
-  install -m 0755 -d /etc/apt/keyrings
-  curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
-  chmod a+r /etc/apt/keyrings/docker.asc
+if [[ "${IS_FAST_UPDATE}" == "true" ]] && command -v docker &>/dev/null && docker compose version &>/dev/null; then
+  echo -e "${GREEN}[OK] Docker Engine e Docker Compose Plugin já instalados.${NC}"
+else
+  if ! command -v docker &> /dev/null || ! docker compose version &> /dev/null; then
+    echo -e "${BLUE}[INFO] Instalando Docker CE oficial...${NC}"
+    install -m 0755 -d /etc/apt/keyrings
+    curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+    chmod a+r /etc/apt/keyrings/docker.asc
 
-  # Identificar codename de lançamento ou usar fallback para garantir repositório válido
-  UBUNTU_CODENAME=$(lsb_release -cs 2>/dev/null || echo "noble")
-  case "$UBUNTU_CODENAME" in
-    noble|jammy|focal) ;;
-    *) UBUNTU_CODENAME="noble" ;; # Fallback seguro para versões futuras ou pre-releases
-  esac
+    # Identificar codename de lançamento ou usar fallback para garantir repositório válido
+    UBUNTU_CODENAME=$(lsb_release -cs 2>/dev/null || echo "noble")
+    case "$UBUNTU_CODENAME" in
+      noble|jammy|focal) ;;
+      *) UBUNTU_CODENAME="noble" ;; # Fallback seguro para versões futuras ou pre-releases
+    esac
 
-  echo \
-    "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu \
-    ${UBUNTU_CODENAME} stable" | \
-    tee /etc/apt/sources.list.d/docker.list > /dev/null
+    echo \
+      "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu \
+      ${UBUNTU_CODENAME} stable" | \
+      tee /etc/apt/sources.list.d/docker.list > /dev/null
 
-  wait_for_apt_lock
-  apt-get update -qq
-  apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-fi
+    wait_for_apt_lock
+    apt-get update -qq
+    apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+  fi
 
-# Configuração para containers LXC (suporte a storage driver overlay2 e fuse-overlayfs)
-mkdir -p /etc/docker
-if [[ ! -f /etc/docker/daemon.json ]]; then
-  cat > /etc/docker/daemon.json << 'EOF'
+  # Configuração para containers LXC (suporte a storage driver overlay2 e fuse-overlayfs)
+  mkdir -p /etc/docker
+  if [[ ! -f /etc/docker/daemon.json ]]; then
+    cat > /etc/docker/daemon.json << 'EOF'
 {
   "log-driver": "json-file",
   "log-opts": {
@@ -322,10 +392,11 @@ if [[ ! -f /etc/docker/daemon.json ]]; then
   }
 }
 EOF
-fi
+  fi
 
-systemctl daemon-reload
-systemctl enable --now docker
+  systemctl daemon-reload
+  systemctl enable --now docker
+fi
 
 # ------------------------------------------------------------------------------
 # 9. AJUSTES DE FIREWALL (UFW) CASO ATIVO
@@ -353,10 +424,28 @@ mkdir -p "${INSTALL_DIR}"
 if [[ -d "${INSTALL_DIR}/.git" ]]; then
   echo -e "${BLUE}[INFO] Repositório Git existente detectado em ${INSTALL_DIR}. Atualizando código...${NC}"
   cd "${INSTALL_DIR}"
-  git stash >/dev/null 2>&1 || true
-  git fetch origin main >/dev/null 2>&1 || true
-  git checkout -f main >/dev/null 2>&1 || true
-  git reset --hard origin/main >/dev/null 2>&1 || git pull origin main >/dev/null 2>&1 || true
+  TARGET_BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "main")
+  if [[ -z "${TARGET_BRANCH}" || "${TARGET_BRANCH}" == "HEAD" ]]; then
+    TARGET_BRANCH="main"
+  fi
+  DIRTY_FILES=$(git status --porcelain --untracked-files=no)
+  if [[ -n "${DIRTY_FILES}" ]]; then
+    echo -e "${YELLOW}[AVISO] Alterações locais detectadas nos arquivos rastreados de ${INSTALL_DIR}:${NC}"
+    echo "${DIRTY_FILES}"
+    if [[ "${UPDATE_ONLY}" == "true" ]]; then
+      echo -e "${RED}[ERRO] Abortando atualização para não descartar alterações locais. Faça stash/commit ou execute 'sudo bash update.sh --force-reset'.${NC}"
+      exit 1
+    fi
+    prompt_input "Deseja salvar estas alterações em 'git stash' antes de atualizar? [s/N]: " STASH_CHOICE false
+    if [[ "${STASH_CHOICE}" =~ ^[sSyY]$ ]]; then
+      git stash push -m "install.sh auto-stash $(date +%F_%H%M%S)"
+    else
+      echo -e "${RED}[ERRO] Atualização cancelada pelo usuário devido a alterações locais pendentes.${NC}"
+      exit 1
+    fi
+  fi
+  git fetch origin "${TARGET_BRANCH}"
+  git pull --ff-only origin "${TARGET_BRANCH}"
 elif [[ "${GIT_MODE}" == "1" ]]; then
   CURRENT_DIR="$(pwd)"
   if [[ "${CURRENT_DIR}" != "${INSTALL_DIR}" ]]; then
@@ -371,38 +460,49 @@ fi
 cd "${INSTALL_DIR}"
 
 # ------------------------------------------------------------------------------
-# 11. GERAÇÃO DO ARQUIVO .env COM SEGREDOS CRIPTOGRÁFICOS
+# 11. GERAÇÃO / PRESERVAÇÃO DO ARQUIVO .env
 # ------------------------------------------------------------------------------
 echo ""
 echo -e "${CYAN}------------------------------------------------------------------------------${NC}"
 echo -e "${BOLD}[4/7] Configurando arquivo .env e chaves criptográficas...${NC}"
 echo -e "${CYAN}------------------------------------------------------------------------------${NC}"
 
-JWT_SECRET=$(openssl rand -hex 32)
-POSTGRES_PASS=$(openssl rand -base64 24 | tr -dc 'a-zA-Z0-9' | head -c 20)
+if [[ "${IS_FAST_UPDATE}" == "true" ]]; then
+  chmod 600 "${INSTALL_DIR}/.env"
+  POSTGRES_PASS="${EXISTING_PG_PASS:-}"
+  echo -e "${GREEN}[OK] Arquivo .env existente preservado intacto (permissões 600 verificadas).${NC}"
+else
+  JWT_SECRET=$(openssl rand -hex 32)
+  POSTGRES_PASS=$(openssl rand -base64 24 | tr -dc 'a-zA-Z0-9' | head -c 20)
 
-# Preserva senhas e chaves caso existam previamente
-if [[ -n "${EXISTING_PG_PASS:-}" ]]; then
-  POSTGRES_PASS="${EXISTING_PG_PASS}"
-  echo -e "${GREEN}[OK] Preservando senha existente do PostgreSQL para manter compatibilidade com os dados.${NC}"
-elif [[ -f "${INSTALL_DIR}/.env" ]]; then
-  EXISTING_PG_PASS=$(grep -E '^POSTGRES_PASSWORD=' "${INSTALL_DIR}/.env" | cut -d'=' -f2- | tr -d '\r\n' || true)
-  if [[ -n "${EXISTING_PG_PASS}" ]]; then
+  # Preserva senhas e chaves caso existam previamente
+  if [[ -n "${EXISTING_PG_PASS:-}" ]]; then
     POSTGRES_PASS="${EXISTING_PG_PASS}"
     echo -e "${GREEN}[OK] Preservando senha existente do PostgreSQL para manter compatibilidade com os dados.${NC}"
+  elif [[ -f "${INSTALL_DIR}/.env" ]]; then
+    EXISTING_PG_PASS=$(read_env_val "POSTGRES_PASSWORD" "${INSTALL_DIR}/.env")
+    if [[ -n "${EXISTING_PG_PASS}" ]]; then
+      POSTGRES_PASS="${EXISTING_PG_PASS}"
+      echo -e "${GREEN}[OK] Preservando senha existente do PostgreSQL para manter compatibilidade com os dados.${NC}"
+    fi
   fi
-fi
 
-if [[ -n "${EXISTING_JWT:-}" ]]; then
-  JWT_SECRET="${EXISTING_JWT}"
-elif [[ -f "${INSTALL_DIR}/.env" ]]; then
-  EXISTING_JWT=$(grep -E '^JWT_SECRET_KEY=' "${INSTALL_DIR}/.env" | cut -d'=' -f2- | tr -d '\r\n' || true)
-  if [[ -n "${EXISTING_JWT}" ]]; then
+  if [[ -n "${EXISTING_JWT:-}" ]]; then
     JWT_SECRET="${EXISTING_JWT}"
+  elif [[ -f "${INSTALL_DIR}/.env" ]]; then
+    EXISTING_JWT=$(read_env_val "JWT_SECRET_KEY" "${INSTALL_DIR}/.env")
+    if [[ -n "${EXISTING_JWT}" ]]; then
+      JWT_SECRET="${EXISTING_JWT}"
+    fi
   fi
-fi
 
-cat > "${INSTALL_DIR}/.env" << EOF
+  COOKIE_SECURE_VAL="true"
+  if [[ "${SSL_MODE:-1}" == "3" ]]; then
+    COOKIE_SECURE_VAL="false"
+  fi
+  AUTO_LOGIN_VAL="${EXISTING_AUTO_LOGIN:-false}"
+
+  cat > "${INSTALL_DIR}/.env" << EOF
 # ==============================================================================
 # ATC VISION — AMBIENTE DE PRODUÇÃO GERADO AUTOMATICAMENTE
 # ==============================================================================
@@ -419,15 +519,14 @@ JWT_EXPIRE_MINUTES=1440
 ADMIN_INITIAL_EMAIL=${ADMIN_EMAIL}
 ADMIN_INITIAL_PASSWORD=${ADMIN_PASS}
 
-AUTO_LOGIN_ENABLED=true
+AUTO_LOGIN_ENABLED=${AUTO_LOGIN_VAL}
 CLOUDFLARE_AUTH_ENABLED=true
 
 CORS_ORIGINS=["https://vision.fk.adm.br", "http://localhost:${HOST_PORT}", "http://127.0.0.1:${HOST_PORT}", "http://${DETECTED_IP}:${HOST_PORT}"]
 
-COOKIE_SECURE=true
+COOKIE_SECURE=${COOKIE_SECURE_VAL}
 COOKIE_SAMESITE=lax
 
-CLOUDFLARE_AUTH_ENABLED=true
 # CLOUDFLARE_ACCESS_TEAM_DOMAIN=seu-time
 # CLOUDFLARE_ACCESS_AUD=sua-tag-aud-cloudflare
 
@@ -438,8 +537,9 @@ WATCH_FOLDER_INTERVAL_SECONDS=60
 OCR_FALLBACK_ENABLED=true
 EOF
 
-chmod 600 "${INSTALL_DIR}/.env"
-echo -e "${GREEN}[OK] Arquivo .env configurado com permissões restritas (600).${NC}"
+  chmod 600 "${INSTALL_DIR}/.env"
+  echo -e "${GREEN}[OK] Arquivo .env configurado com permissões restritas (600).${NC}"
+fi
 
 # ------------------------------------------------------------------------------
 # 12. BUILD E INICIALIZAÇÃO DOS CONTAINERS (DOCKER COMPOSE)
@@ -449,21 +549,14 @@ echo -e "${CYAN}----------------------------------------------------------------
 echo -e "${BOLD}[5/7] Compilando imagens Docker e inicializando contêineres...${NC}"
 echo -e "${CYAN}------------------------------------------------------------------------------${NC}"
 
-# Ajuste de permissões em volumes preexistentes
-mkdir -p /var/lib/docker/volumes/atc_vision_storage/_data/watch \
-         /var/lib/docker/volumes/atc_vision_storage/_data/pdfs \
-         /var/lib/docker/volumes/atc_vision_storage/_data/reports \
-         /var/lib/docker/volumes/atc_vision_storage/_data/uploads 2>/dev/null || true
-chmod -R 777 /var/lib/docker/volumes/atc_vision_storage/_data 2>/dev/null || true
-
-echo -e "${BLUE}[INFO] Parando contêineres anteriores para reconstrução limpa...${NC}"
-docker compose down --remove-orphans 2>/dev/null || true
-
-echo -e "${BLUE}[INFO] Compilando imagens com a versão mais recente...${NC}"
+export BUILD_COMMIT="$(git -C "${INSTALL_DIR}" rev-parse --short HEAD 2>/dev/null || echo 'local')"
+export BUILD_DATE="$(TZ=America/Sao_Paulo date '+%Y-%m-%d %H:%M BRT' 2>/dev/null || date -u '+%Y-%m-%dT%H:%M:%SZ')"
+export VITE_APP_VERSION="1.1.0"
+echo -e "${BLUE}[INFO] Compilando imagens (v${VITE_APP_VERSION} | commit ${BUILD_COMMIT} | build ${BUILD_DATE}) sem parar o serviço atual...${NC}"
 docker compose build
 
-echo -e "${BLUE}[INFO] Inicializando contêineres em segundo plano...${NC}"
-if ! docker compose up -d; then
+echo -e "${BLUE}[INFO] Aplicando e inicializando contêineres em segundo plano...${NC}"
+if ! docker compose up -d --remove-orphans; then
   echo -e "${RED}[ERRO CRÍTICO] Falha ao inicializar contêineres Docker.${NC}"
   echo -e "${YELLOW}Exibindo logs do backend para diagnóstico:${NC}"
   docker compose logs backend --tail 50 || true
@@ -479,43 +572,69 @@ echo -e "${BOLD}[6/7] Aguardando banco de dados e executando migrações Alembic
 echo -e "${CYAN}------------------------------------------------------------------------------${NC}"
 
 echo -ne "${BLUE}[INFO] Aguardando o PostgreSQL 16 inicializar...${NC}"
-for i in {1..40}; do
-  if docker compose exec -T db pg_isready -U atc_user -d atc_vision > /dev/null 2>&1; then
+DB_READY=false
+for i in {1..45}; do
+  if docker compose exec -T db pg_isready -U "${PG_USER}" -d "${PG_DB}" > /dev/null 2>&1; then
     echo -e " ${GREEN}[Conectado!]${NC}"
+    DB_READY=true
     break
   fi
   echo -ne "."
   sleep 1
 done
+if [[ "${DB_READY}" != "true" ]]; then
+  echo -e "\n${RED}[ERRO CRÍTICO] PostgreSQL não respondeu dentro do tempo limite.${NC}"
+  docker compose logs db --tail 30 || true
+  exit 1
+fi
 
-# Sincroniza a senha do PostgreSQL (essencial caso o volume tenha sido criado previamente com outra senha)
-echo -ne "${BLUE}[INFO] Sincronizando credenciais do banco com o ambiente...${NC}"
-docker compose exec -T db psql -U atc_user -d atc_vision -c "ALTER USER atc_user WITH PASSWORD '${POSTGRES_PASS}';" > /dev/null 2>&1 || \
-docker compose exec -T -u postgres db psql -U postgres -d atc_vision -c "ALTER USER atc_user WITH PASSWORD '${POSTGRES_PASS}';" > /dev/null 2>&1 || true
-echo -e " ${GREEN}[Sincronizado!]${NC}"
+if [[ "${IS_FAST_UPDATE}" != "true" ]]; then
+  # Sincroniza a senha do PostgreSQL apenas em instalação nova / reconfiguração de .env
+  echo -ne "${BLUE}[INFO] Sincronizando credenciais do banco com o ambiente...${NC}"
+  docker compose exec -T db psql -U "${PG_USER}" -d "${PG_DB}" -c "ALTER USER ${PG_USER} WITH PASSWORD '${POSTGRES_PASS}';" > /dev/null 2>&1 || \
+  docker compose exec -T -u postgres db psql -U postgres -d "${PG_DB}" -c "ALTER USER ${PG_USER} WITH PASSWORD '${POSTGRES_PASS}';" > /dev/null 2>&1 || true
+  echo -e " ${GREEN}[Sincronizado!]${NC}"
 
-# Reinicia o backend para limpar o pool de conexões com a nova credencial autenticada
-echo -ne "${BLUE}[INFO] Recarregando backend para aplicar credenciais...${NC}"
-docker compose restart backend > /dev/null 2>&1
-for i in {1..35}; do
+  echo -ne "${BLUE}[INFO] Recarregando backend para aplicar credenciais...${NC}"
+  docker compose restart backend > /dev/null 2>&1
+else
+  echo -ne "${BLUE}[INFO] Verificando saúde do backend...${NC}"
+fi
+
+BACKEND_READY=false
+for i in {1..45}; do
   if docker compose exec -T backend python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health')" > /dev/null 2>&1; then
     echo -e " ${GREEN}[Backend Conectado!]${NC}"
+    BACKEND_READY=true
     break
   fi
   echo -ne "."
   sleep 1
 done
+if [[ "${BACKEND_READY}" != "true" ]]; then
+  echo -e "\n${RED}[ERRO CRÍTICO] Backend não respondeu ao healthcheck dentro do tempo limite.${NC}"
+  docker compose logs backend --tail 50 || true
+  exit 1
+fi
 
-echo -e "${BLUE}[INFO] Sincronizando schema do banco de dados (Alembic)...${NC}"
-ALEMBIC_OUTPUT=$(docker compose exec -T backend alembic upgrade head 2>&1 || true)
-if echo "$ALEMBIC_OUTPUT" | grep -qi "already exists"; then
-  echo -e "${YELLOW}[INFO] Tabelas estruturadas pelo backend. Sincronizando versão do Alembic (stamp head)...${NC}"
-  docker compose exec -T backend alembic stamp head > /dev/null 2>&1 || true
-  echo -e "${GREEN}[OK] Versionamento do Alembic registrado com sucesso!${NC}"
-elif echo "$ALEMBIC_OUTPUT" | grep -qi "error"; then
-  echo -e "${YELLOW}[AVISO] Ajustando sincronização de versão do Alembic...${NC}"
-  docker compose exec -T backend alembic stamp head > /dev/null 2>&1 || true
-  echo -e "${GREEN}[OK] Versionamento do Alembic registrado com sucesso!${NC}"
+echo -e "${BLUE}[INFO] Executando migrações do banco de dados (Alembic)...${NC}"
+CURRENT_REV=$(docker compose exec -T backend alembic current 2>&1 || true)
+set +e
+ALEMBIC_OUTPUT=$(docker compose exec -T backend alembic upgrade head 2>&1)
+ALEMBIC_EXIT=$?
+set -e
+if [[ "${ALEMBIC_EXIT}" -ne 0 ]]; then
+  if [[ ! "${CURRENT_REV}" =~ [0-9a-f]{6,} ]] && echo "${ALEMBIC_OUTPUT}" | grep -qi "already exists"; then
+    echo -e "${YELLOW}[INFO] Tabelas estruturadas pelo backend sem revisão Alembic. Sincronizando (stamp head)...${NC}"
+    docker compose exec -T backend alembic stamp head
+    docker compose exec -T backend alembic upgrade head
+    echo -e "${GREEN}[OK] Versionamento do Alembic sincronizado com sucesso!${NC}"
+  else
+    echo -e "${RED}[ERRO CRÍTICO] Falha ao executar migrações Alembic (exit ${ALEMBIC_EXIT}):${NC}"
+    echo "${ALEMBIC_OUTPUT}"
+    docker compose logs backend --tail 50 || true
+    exit 1
+  fi
 else
   echo -e "${GREEN}[OK] Migrações concluídas com sucesso!${NC}"
 fi
@@ -535,10 +654,13 @@ fi
 # ------------------------------------------------------------------------------
 echo ""
 echo -e "${CYAN}------------------------------------------------------------------------------${NC}"
-echo -e "${BOLD}[7/7] Criando serviço systemd atc-vision.service...${NC}"
+echo -e "${BOLD}[7/7] Verificando serviço systemd atc-vision.service...${NC}"
 echo -e "${CYAN}------------------------------------------------------------------------------${NC}"
 
-cat > /etc/systemd/system/atc-vision.service << EOF
+if [[ "${IS_FAST_UPDATE}" == "true" && -f /etc/systemd/system/atc-vision.service ]]; then
+  echo -e "${GREEN}[OK] Serviço systemd atc-vision.service já configurado — preservado.${NC}"
+else
+  cat > /etc/systemd/system/atc-vision.service << EOF
 [Unit]
 Description=ATC Vision Full-Stack Suite (Docker Compose)
 Requires=docker.service
@@ -556,14 +678,15 @@ TimeoutStartSec=0
 WantedBy=multi-user.target
 EOF
 
-systemctl daemon-reload
-systemctl enable atc-vision.service
-echo -e "${GREEN}[OK] Serviço systemd atc-vision habilitado para boot automático no Proxmox LXC / VPS.${NC}"
+  systemctl daemon-reload
+  systemctl enable atc-vision.service
+  echo -e "${GREEN}[OK] Serviço systemd atc-vision habilitado para boot automático no Proxmox LXC / VPS.${NC}"
+fi
 
 # ------------------------------------------------------------------------------
 # 16. RELATÓRIO FINAL E MANUAL DO NGINX PROXY MANAGER (NPM)
 # ------------------------------------------------------------------------------
-clear
+[[ -t 1 ]] && clear || true
 echo -e "${GREEN}==============================================================================${NC}"
 echo -e "${BOLD}${GREEN}✔ ATC VISION INSTALADO E INICIALIZADO COM SUCESSO!${NC}"
 echo -e "${GREEN}==============================================================================${NC}"

@@ -168,13 +168,14 @@ export async function requestBlobOrJson<T>(
 ): Promise<{ kind: 'blob'; data: BlobResult } | { kind: 'json'; data: T }> {
   const res = await rawRequest(path, { ...opts, headers: { Accept: '*/*', ...(opts.headers ?? {}) } })
   const ct = res.headers.get('content-type') ?? ''
-  if (ct.includes('application/json')) {
+  const cd = res.headers.get('content-disposition')
+  if (ct.includes('application/json') && !(cd && cd.toLowerCase().includes('attachment'))) {
     return { kind: 'json', data: (await res.json()) as T }
   }
   const blob = await res.blob()
   return {
     kind: 'blob',
-    data: { blob, filename: filenameFromDisposition(res.headers.get('content-disposition')), contentType: ct },
+    data: { blob, filename: filenameFromDisposition(cd), contentType: ct },
   }
 }
 

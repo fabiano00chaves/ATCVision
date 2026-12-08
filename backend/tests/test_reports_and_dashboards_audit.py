@@ -1,0 +1,349 @@
+from __future__ import annotations
+
+import io
+import json
+from datetime import date, datetime, time
+import openpyxl
+import pytest
+from httpx import AsyncClient
+
+from app.core.config import settings
+from app.db.models import (
+    Occurrence,
+    OccurrenceComment,
+    OccurrenceConfirmation,
+    OccurrencePdfMapping,
+    PdfDocument,
+)
+from app.db.session import async_session_factory
+from app.services.pdf_extractor import extract_from_document, normalize_turno
+from app.services.report_generator import (
+    FIELD_DEFINITIONS,
+    format_cell_value,
+    generate_pdf_report,
+    get_grouping_key,
+    sanitize_spreadsheet_formula,
+)
+
+
+def test_report_helpers_and_extractor_fixes():
+    # 1. Formula sanitizer preserves '-' placeholders while neutralizing formulas
+    assert sanitize_spreadsheet_formula("-") == "-"
+    assert sanitize_spreadsheet_formula("---") == "---"
+    assert sanitize_spreadsheet_formula("=SUM(A1:A2)") == "'=SUM(A1:A2)"
+    assert sanitize_spreadsheet_formula("-1+1") == "'-1+1"
+
+    # 2. Grouping key uses arvore_planta / segment[2] instead of 'BT'
+    occ = Occurrence(
+        unique_sap_key="REP-01",
+        tipo_ocorrencia="CORRETIVA",
+        numero_nota="900005000001",
+        numero_ordem="900039000001",
+        titulo="Teste executantes",
+        posicao_funcional="BT-ST-SLM1-21-13-02",
+        arvore_planta="SLM1",
+        especialidade="ELETRICA",
+        hh_total_minutos=90,
+        confirmations=[
+            OccurrenceConfirmation(nome_executante="CARLOS", duracao_min=45),
+            OccurrenceConfirmation(nome_executante="ANA", duracao_min=45),
+            OccurrenceConfirmation(nome_executante="CARLOS", duracao_min=0),
+        ],
+    )
+    assert get_grouping_key(occ, "arvore_planta") == "SLM1"
+    exec_text = format_cell_value(occ, "executantes_hh")
+    assert "90 min" in exec_text
+    assert "CARLOS, ANA" in exec_text
+
+    # 3. arvore_completa provides hierarchy rather than duplicating short tag
+    tree_text = format_cell_value(occ, "arvore_completa")
+    assert "[SLM1]" in tree_text
+    assert "BT > BT-ST > BT-ST-SLM1" in tree_text
+
+    # 4. PDF LayoutError safety on long rows across many columns + non-WinAnsi glyphs
+    long_occ = Occurrence(
+        unique_sap_key="REP-LONG",
+        tipo_ocorrencia="CORRETIVA",
+        titulo="🚨 " + ("Falha extensa em equipamento " * 400),
+        defeito="Defeito " * 100,
+        causa="Causa " * 100,
+        teve_pane=True,
+        duracao_pane_min=0.0,
+        duracao_avaria_min=42.0,
+        tem_jump_force=True,
+        jump_status="PENDENTE",
+        detalhe_jump_tarefas="By-pass sensor de posição",
+        comments=[OccurrenceComment(author_name="ATC", comment_text="🚨 Parecer longo " * 150)],
+    )
+    pdf_bytes = generate_pdf_report(
+        [long_occ],
+        [f["key"] for f in FIELD_DEFINITIONS],
+        grouping_field="arvore_planta",
+    )
+    assert pdf_bytes.startswith(b"%PDF-")
+
+    # 5. Double "Turno" prefix & Jump RETIRADO detection in pdf_extractor
+    assert normalize_turno("Turno Turno B") == "Turno B"
+    assert normalize_turno("Turno A") == "Turno A"
+
+    import fitz
+    doc = fitz.open()
+    p1 = doc.new_page(width=595, height=842)
+    p1.insert_text((36, 60), "900005777777 Bypass sensor nível  Notificação geral", fontsize=9)
+    p1.insert_text((36, 75), "Ordem : 900039777777  Turno : Turno Turno B", fontsize=9)
+    p1.insert_text((36, 90), "Data da abertura : 26.10.2026  Creation Time : 10:00:00", fontsize=9)
+    p1.insert_text((36, 105), "Posição funcional : BT-ST-SLM1-01-01", fontsize=9)
+    p1.insert_text((36, 120), "By-pass ou Jumps Anormais : RETIRADO FORCE APOS ABASTECIMENTO/RESET", fontsize=9)
+
+    p2 = doc.new_page(width=595, height=842)
+    p2.insert_text((36, 60), "900005888888 Jumper provisório  Notificação geral", fontsize=9)
+    p2.insert_text((36, 75), "Ordem : 900039888888  Turno : B", fontsize=9)
+    p2.insert_text((36, 90), "Data da abertura : 26.10.2026  Creation Time : 11:00:00", fontsize=9)
+    p2.insert_text((36, 105), "Posição funcional : BT-ST-BOF1-01-01", fontsize=9)
+    p2.insert_text((36, 120), "By-pass ou Jumps Anormais : Aguardando parada para retirar o jump", fontsize=9)
+
+    res = extract_from_document(doc)
+    assert len(res.occurrences) == 2
+    o_ret = next(o for o in res.occurrences if o.numero_ordem == "900039777777")
+    o_pend = next(o for o in res.occurrences if o.numero_ordem == "900039888888")
+    assert o_ret.turno == "Turno B"
+    assert o_ret.tem_jump_force is True and o_ret.jump_status == "RETIRADO"
+    assert o_pend.tem_jump_force is True and o_pend.jump_status == "PENDENTE"
+
+
+@pytest.mark.asyncio
+async def test_all_report_export_formats_parity_and_no_omission(client: AsyncClient):
+    async with async_session_factory() as db:
+        doc = PdfDocument(
+            filename="shift_audit.pdf",
+            file_hash_sha256="fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+            page_count=1,
+        )
+        db.add(doc)
+        await db.flush()
+
+        # Seed 18 occurrences (>15 cap!) including 1 relevant, 1 meeting-only, and 1 with executantes_hh
+        for i in range(18):
+            occ = Occurrence(
+                unique_sap_key=f"EXPORT-TEST-{i:02d}",
+                tipo_ocorrencia="CORRETIVA" if i % 2 == 0 else "NOTIFICACAO_GERAL",
+                numero_nota=f"9000051000{i:02d}",
+                numero_ordem=f"9000391000{i:02d}",
+                titulo=f"Ocorrência Export {i:02d}",
+                especialidade="ELETRICA",
+                arvore_planta="SLM1" if i < 9 else "BOF1",
+                posicao_funcional=f"BT-ST-{'SLM1' if i < 9 else 'BOF1'}-01-{i:02d}",
+                data_abertura=date(2026, 11, 10),
+                hora_abertura=time(7, i),
+                abertura_timestamp=datetime(2026, 11, 10, 7, i),
+                teve_pane=(i == 0),
+                duracao_pane_min=0.0,
+                duracao_avaria_min=35.0 if i == 0 else None,
+                tem_jump_force=(i == 1),
+                jump_status="PENDENTE" if i == 1 else None,
+                detalhe_jump_tarefas="Jump sensor teste" if i == 1 else None,
+                flag_relevante=(i == 2),
+                flag_destaque_reuniao=(i == 3),
+                hh_total_minutos=120 if i == 0 else 0,
+            )
+            db.add(occ)
+            await db.flush()
+            if i == 0:
+                db.add(OccurrenceConfirmation(occurrence_id=occ.id, nome_executante="TEC AUDITOR", duracao_min=120))
+            db.add(OccurrencePdfMapping(occurrence_id=occ.id, pdf_document_id=doc.id, start_page=1, end_page=1))
+        await db.commit()
+        doc_id = doc.id
+
+    login_resp = await client.post(
+        "/api/v1/auth/login",
+        json={"email": settings.ADMIN_EMAIL, "password": settings.ADMIN_PASSWORD},
+    )
+    cookies = login_resp.cookies
+    headers = {"X-ATC-Client": "web"}
+
+    base_payload = {
+        "scope": "all",
+        "selected_fields": [
+            "nota_ordem",
+            "posicao_funcional",
+            "arvore_completa",
+            "arvore_planta",
+            "titulo_resumo",
+            "pane",
+            "jump",
+            "comentarios_atc",
+            "executantes_hh",
+            "especialidade",
+        ],
+        "grouping_field": "arvore_planta",
+        "filters": {"document_ids": [doc_id], "sort": "abertura_desc"},
+    }
+
+    # 1. CSV: single UTF-8 BOM, no '- placeholder, all 18 rows + header, executantes_hh works
+    r_csv = await client.post("/api/v1/reports/generate", json={**base_payload, "format": "csv"}, cookies=cookies, headers=headers)
+    assert r_csv.status_code == 200
+    assert r_csv.content.startswith(b"\xef\xbb\xbf")
+    assert not r_csv.content.startswith(b"\xef\xbb\xbf\xef\xbb\xbf")
+    csv_lines = [ln for ln in r_csv.content.decode("utf-8-sig").splitlines() if ln.strip()]
+    assert len(csv_lines) == 19  # 1 header + 18 rows
+    assert ";'-;" not in csv_lines[1]
+    assert "TEC AUDITOR" in "\n".join(csv_lines)
+    # BOF1 comes before SLM1 when grouped alphabetically, and within BOF1 abertura_desc keeps 17 before 09
+    idx_17 = next(i for i, l in enumerate(csv_lines) if "Ocorrência Export 17" in l)
+    idx_09 = next(i for i, l in enumerate(csv_lines) if "Ocorrência Export 09" in l)
+    assert idx_17 < idx_09
+
+    # 2. XLSX: KPI banner + 18 data rows + Resumo KPIs sheet + no '-
+    r_xlsx = await client.post("/api/v1/reports/generate", json={**base_payload, "format": "xlsx"}, cookies=cookies, headers=headers)
+    assert r_xlsx.status_code == 200
+    wb = openpyxl.load_workbook(io.BytesIO(r_xlsx.content))
+    assert "Ocorrências" in wb.sheetnames and "Resumo KPIs" in wb.sheetnames
+    ws = wb["Ocorrências"]
+    assert "Total: 18" in str(ws.cell(row=2, column=1).value)
+    assert ws.cell(row=4, column=8).value == "-"  # empty comment without apostrophe
+
+    # 3. PDF: succeeds with executantes_hh + all 10 fields
+    r_pdf = await client.post("/api/v1/reports/generate", json={**base_payload, "format": "pdf"}, cookies=cookies, headers=headers)
+    assert r_pdf.status_code == 200
+    assert r_pdf.content.startswith(b"%PDF-")
+
+    # 4. WhatsApp & Markdown: all 18 items included (no 15 cap, no dropping non-relevant!)
+    r_wa = await client.post("/api/v1/reports/generate", json={**base_payload, "format": "whatsapp"}, cookies=cookies, headers=headers)
+    assert r_wa.status_code == 200
+    wa_data = r_wa.json()
+    assert wa_data["count"] == 18
+    for i in range(18):
+        assert f"Ocorrência Export {i:02d}" in wa_data["text"]
+    assert "📁 *Grupo: BOF1*" in wa_data["text"]
+    assert "📁 *Grupo: SLM1*" in wa_data["text"]
+
+    r_md = await client.post("/api/v1/reports/generate", json={**base_payload, "format": "markdown"}, cookies=cookies, headers=headers)
+    assert r_md.status_code == 200
+    md_text = r_md.json()["text"]
+    assert md_text.startswith("# ")
+    assert "### Grupo: BOF1" in md_text
+    assert "**Nota / Ordem:**" in md_text
+
+    # 5. HTML & JSON exports
+    r_html = await client.post("/api/v1/reports/generate", json={**base_payload, "format": "html"}, cookies=cookies, headers=headers)
+    assert r_html.status_code == 200
+    assert "<!DOCTYPE html>" in r_html.text and "Ocorrência Export 17" in r_html.text
+
+    r_json = await client.post("/api/v1/reports/generate", json={**base_payload, "format": "json"}, cookies=cookies, headers=headers)
+    assert r_json.status_code == 200
+    j_data = json.loads(r_json.text)
+    assert j_data["count"] == 18
+    assert j_data["kpis"]["pane_count"] == 1
+    assert j_data["kpis"]["pane_total_min"] == 35.0
+    assert j_data["kpis"]["mttr_min"] == 35.0
+
+    # 6. Meeting scope in WhatsApp must include meeting-only item (flag_relevante=False)
+    r_meet = await client.post(
+        "/api/v1/reports/generate",
+        json={"format": "whatsapp", "scope": "meeting", "filters": {"document_ids": [doc_id]}},
+        cookies=cookies,
+        headers=headers,
+    )
+    assert r_meet.status_code == 200
+    assert r_meet.json()["count"] == 1
+    assert "Ocorrência Export 03" in r_meet.json()["text"]
+
+
+@pytest.mark.asyncio
+async def test_dashboards_consistency_and_confirmacao_window_boundary(client: AsyncClient):
+    async with async_session_factory() as db:
+        occ_in = Occurrence(
+            unique_sap_key="WIN-IN",
+            tipo_ocorrencia="CORRETIVA",
+            titulo="Confirmada dia 10 sem hora",
+            data_abertura=date(2026, 11, 5),
+            hora_abertura=time(8, 0),
+            abertura_timestamp=datetime(2026, 11, 5, 8, 0),
+            arvore_planta="SLM1",
+            posicao_funcional="BT-ST-SLM1-10-10",
+            teve_pane=True,
+            duracao_pane_min=0.0,
+            duracao_avaria_min=50.0,
+            tem_jump_force=True,
+            jump_status=None,  # Legacy null jump_status should count as PENDENTE
+            causa="Analise nao realizada",
+            primeira_confirmacao_em=datetime(2026, 11, 10, 0, 0),
+            ultima_confirmacao_em=datetime(2026, 11, 10, 0, 0),
+        )
+        occ_next_day = Occurrence(
+            unique_sap_key="WIN-NEXT",
+            tipo_ocorrencia="CORRETIVA",
+            titulo="Confirmada dia 11 sem hora (nao deve vazar para turno 10)",
+            data_abertura=date(2026, 11, 5),
+            hora_abertura=time(8, 0),
+            abertura_timestamp=datetime(2026, 11, 5, 8, 0),
+            arvore_planta="SLM1",
+            posicao_funcional="BT-ST-SLM1-10-10",
+            primeira_confirmacao_em=datetime(2026, 11, 11, 0, 0),
+            ultima_confirmacao_em=datetime(2026, 11, 11, 0, 0),
+        )
+        db.add_all([occ_in, occ_next_day])
+        await db.flush()
+        db.add(OccurrenceConfirmation(occurrence_id=occ_in.id, data_execucao=date(2026, 11, 10), hora_execucao=None, duracao_min=30))
+        db.add(OccurrenceConfirmation(occurrence_id=occ_next_day.id, data_execucao=date(2026, 11, 11), hora_execucao=None, duracao_min=30))
+        await db.commit()
+        in_id = occ_in.id
+        next_id = occ_next_day.id
+
+    login_resp = await client.post(
+        "/api/v1/auth/login",
+        json={"email": settings.ADMIN_EMAIL, "password": settings.ADMIN_PASSWORD},
+    )
+    cookies = login_resp.cookies
+    headers = {"X-ATC-Client": "web"}
+
+    # Confirmacao filter on 10/11 06:00 -> 11/11 06:00 must include occ_in and EXCLUDE occ_next_day
+    r_occ = await client.get(
+        "/api/v1/occurrences?start=2026-11-10T06:00:00&end=2026-11-11T06:00:00&date_mode=confirmacao",
+        cookies=cookies,
+    )
+    assert r_occ.status_code == 200
+    ids = {x["id"] for x in r_occ.json()["items"]}
+    assert in_id in ids and next_id not in ids
+
+    # KPIs under date_mode=confirmacao: pane_total_min == 50.0 (consistent with mttr_min=50.0) & by_day bucketed on 2026-11-10
+    r_kpi = await client.get(
+        "/api/v1/dashboards/kpis?start=2026-11-10T06:00:00&end=2026-11-11T06:00:00&date_mode=confirmacao",
+        cookies=cookies,
+    )
+    assert r_kpi.status_code == 200
+    kpis = r_kpi.json()
+    assert kpis["pane_total_min"] == 50.0
+    assert kpis["mttr_min"] == 50.0
+    assert kpis["jump_pendentes"] == 1
+    assert any(d["date"] == "2026-11-10" and d["pane_min"] == 50.0 for d in kpis["by_day"])
+
+    # Jumps endpoint matches jump_pendentes=1 and sets same_location_count
+    r_jumps = await client.get("/api/v1/dashboards/jumps?jump_status=PENDENTE", cookies=cookies)
+    assert r_jumps.status_code == 200
+    assert r_jumps.json()["total"] >= 1
+    assert any(j["id"] == in_id for j in r_jumps.json()["items"])
+
+    # Bad actors respects explicit start/end window
+    r_ba = await client.get(
+        "/api/v1/dashboards/bad-actors?start=2026-11-05T00:00:00&end=2026-11-05T23:59:59&min_count=2",
+        cookies=cookies,
+    )
+    assert r_ba.status_code == 200
+    assert any(item["posicao_funcional"] == "BT-ST-SLM1-10-10" and item["count"] == 2 for item in r_ba.json()["items"])
+
+    # Failure modes detects 'nao realizada' without tilde
+    r_fm = await client.get("/api/v1/dashboards/failure-modes", cookies=cookies)
+    assert r_fm.status_code == 200
+    assert r_fm.json()["quality"]["analise_nao_realizada"] >= 1
+
+    # Patch jump_status=RETIRADO stores naive datetime
+    r_patch = await client.patch(
+        f"/api/v1/occurrences/{in_id}",
+        json={"jump_status": "RETIRADO"},
+        cookies=cookies,
+        headers=headers,
+    )
+    assert r_patch.status_code == 200
+    assert r_patch.json()["jump_status"] == "RETIRADO"
+    assert r_patch.json()["jump_retirado_em"] is not None

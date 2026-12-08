@@ -2,7 +2,7 @@ import React, { useState } from 'react'
 import type { OccurrenceFilters } from '@/api/types'
 import { useWorkspaceLayout, type FilterPanelMode } from '@/context/WorkspaceLayoutContext'
 import { FilterPanel, FILTER_SECTIONS, sectionActiveCount, type FilterSectionId } from './FilterPanel'
-import { countActiveFilters } from '@/lib/presets'
+import { countActiveFilters, PREFERRED_PRESET_KEY } from '@/lib/presets'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import {
@@ -63,6 +63,13 @@ export function FilterSidebar({
       'specialties',
       'turnos',
       'planning_groups',
+      'tipos',
+      'status_atc',
+      'prioridade_atc',
+      'nota',
+      'ordem',
+      'fl_desc',
+      'q',
       'only_pane',
       'only_jump',
       'only_relevant',
@@ -75,6 +82,12 @@ export function FilterSidebar({
     if (showPeriod) {
       delete next.start
       delete next.end
+      delete next.date_mode
+    }
+    try {
+      localStorage.removeItem(PREFERRED_PRESET_KEY)
+    } catch {
+      // Ignored
     }
     onChange(next)
   }

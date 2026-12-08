@@ -208,6 +208,8 @@ async def health_check():
         "status": "ok" if db_ok else "degraded",
         "db": db_ok,
         "version": settings.PROJECT_VERSION,
+        "commit": settings.BUILD_COMMIT,
+        "build_date": settings.BUILD_DATE,
         "environment": settings.ENVIRONMENT,
     }
 
@@ -217,5 +219,7 @@ async def root():
     return {
         "app": settings.PROJECT_NAME,
         "version": settings.PROJECT_VERSION,
+        "commit": settings.BUILD_COMMIT,
+        "build_date": settings.BUILD_DATE,
         "docs": f"{settings.API_V1_STR}/docs",
     }

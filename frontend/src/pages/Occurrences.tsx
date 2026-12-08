@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { useParams } from 'react-router'
+import { useParams, useSearchParams } from 'react-router'
 import { Group as PanelGroup, Panel, Separator as PanelResizeHandle } from 'react-resizable-panels'
 import { occurrencesApi } from '@/api'
+import { parseFilterParams } from '@/api/filters'
 import type {
   BBox,
   FieldKey,
@@ -54,6 +55,25 @@ export type LayoutMode = 'list' | 'split' | 'fullscreen_pdf'
 
 const SORT_STORAGE_KEY = 'atc_occurrences_sort_v1'
 const PDF_COLLAPSED_KEY = 'atc_occurrences_pdf_collapsed_v1'
+const EMPTY_BBOXES: BBox[] = []
+const MAX_DETAIL_CACHE = 50
+
+function pickPreferredMapping(
+  mappings: Mapping[] | undefined,
+  currentDocId: string | null | undefined,
+  filterDocIds?: string[]
+): Mapping | null {
+  if (!mappings || mappings.length === 0) return null
+  if (filterDocIds && filterDocIds.length > 0) {
+    const byFilter = mappings.find((m) => filterDocIds.includes(m.pdf_document_id))
+    if (byFilter) return byFilter
+  }
+  if (currentDocId) {
+    const byCurrent = mappings.find((m) => m.pdf_document_id === currentDocId)
+    if (byCurrent) return byCurrent
+  }
+  return mappings[0]
+}
 
 interface SortOptionMeta {
   value: SortKey
@@ -153,6 +173,7 @@ export function Occurrences({
   onFilterLocationExternal,
 }: OccurrencesProps) {
   const { id: paramId } = useParams()
+  const [searchParams, setSearchParams] = useSearchParams()
   const isMobile = useIsMobile()
 
   const [sortOrder, setSortOrder] = useState<SortKey>(() => {
@@ -165,10 +186,13 @@ export function Occurrences({
 
   const [quickLocationPf, setQuickLocationPf] = useState<string | null>(null)
 
-  const [filters, setFilters] = useState<OccurrenceFilters>(() => ({
-    ...(initialFilters || {}),
-    sort: initialFilters?.sort || sortOrder,
-  }))
+  const [filters, setFilters] = useState<OccurrenceFilters>(() => {
+    if (initialFilters) {
+      return { ...initialFilters, sort: initialFilters.sort || sortOrder }
+    }
+    const parsed = parseFilterParams(searchParams, 'all')
+    return { ...parsed.filters, sort: parsed.filters.sort || sortOrder }
+  })
 
   const [layoutMode, setLayoutMode] = useState<LayoutMode>(() => {
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
@@ -197,7 +221,10 @@ export function Occurrences({
 
   const [activeMapping, setActiveMapping] = useState<Mapping | null>(null)
   const [highlightFieldKey, setHighlightFieldKey] = useState<FieldKey | null>(null)
-  const [highlightBBoxes, setHighlightBBoxes] = useState<BBox[]>([])
+  const [highlightBBoxes, setHighlightBBoxes] = useState<BBox[]>(EMPTY_BBOXES)
+  const detailCacheRef = useRef<Map<string, OccurrenceDetail>>(new Map())
+  const detailAbortRef = useRef<AbortController | null>(null)
+  const currentPdfDocIdRef = useRef<string | null | undefined>(null)
 
   // Persist PDF collapsed preference
   useEffect(() => {
@@ -220,34 +247,38 @@ export function Occurrences({
     }
   }, [isMobile])
 
+  // Sync route :id param changes
+  useEffect(() => {
+    if (paramId) {
+      setSelectedId(paramId)
+      if (isMobile) {
+        setMobileViewTab('sheet')
+        setMobileDetailOpen(true)
+      }
+    }
+  }, [paramId])
+
+  // Sync URL query params (e.g. ?document_ids=... from Documents page or Dashboard links)
+  const searchKey = searchParams.toString()
+  useEffect(() => {
+    if (initialFilters || hideFilterBar) return
+    const parsed = parseFilterParams(searchParams, 'all')
+    const urlHasFilters = Object.keys(parsed.filters).length > 0
+    if (urlHasFilters) {
+      setFilters((prev) => ({
+        ...parsed.filters,
+        sort: parsed.filters.sort || prev.sort || sortOrder,
+      }))
+    }
+  }, [searchKey, hideFilterBar])
+
   // Synchronize changes to initialFilters from parent
   useEffect(() => {
     if (!initialFilters) return
-    setFilters((prev) => {
-      const next: OccurrenceFilters = {
-        ...prev,
-        ...initialFilters,
-        sort: initialFilters.sort || prev.sort || sortOrder,
-      }
-
-      if (!initialFilters.preset_id) delete next.preset_id
-      if (initialFilters.start === undefined) delete next.start
-      if (initialFilters.end === undefined) delete next.end
-      if (!initialFilters.date_mode) delete next.date_mode
-      if (!initialFilters.document_ids) delete next.document_ids
-      if (!initialFilters.fl_prefixes) delete next.fl_prefixes
-      if (!initialFilters.arvores) delete next.arvores
-      if (!initialFilters.specialties) delete next.specialties
-      if (!initialFilters.turnos) delete next.turnos
-      if (!initialFilters.planning_groups) delete next.planning_groups
-      if (!initialFilters.only_pane) delete next.only_pane
-      if (!initialFilters.only_jump) delete next.only_jump
-      if (!initialFilters.only_relevant) delete next.only_relevant
-      if (!initialFilters.only_analyze) delete next.only_analyze
-      if (!initialFilters.only_meeting) delete next.only_meeting
-
-      return next
-    })
+    setFilters((prev) => ({
+      ...initialFilters,
+      sort: initialFilters.sort || prev.sort || sortOrder,
+    }))
   }, [initialFilters])
 
   const handleSortChange = (nextSort: SortKey) => {
@@ -291,32 +322,47 @@ export function Occurrences({
   const [page, setPage] = useState<number>(1)
   const pageSize = 100
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
+  const listAbortRef = useRef<AbortController | null>(null)
 
   // Load occurrences list
-  const loadOccurrences = async (targetPage = page) => {
+  const loadOccurrences = async (targetPage = page, selectEdge?: 'first' | 'last') => {
+    listAbortRef.current?.abort()
+    const controller = new AbortController()
+    listAbortRef.current = controller
     setLoading(true)
     try {
       const offset = (targetPage - 1) * pageSize
-      const res = await occurrencesApi.list(effectiveFilters, pageSize, offset)
+      const res = await occurrencesApi.list(effectiveFilters, pageSize, offset, controller.signal)
+      if (controller.signal.aborted) return
       setOccurrences(res.items)
       setTotal(res.total)
-      if (!selectedId && res.items.length > 0) {
+      if (selectEdge === 'first' && res.items.length > 0) {
         setSelectedId(res.items[0].id)
-      } else if (res.items.length > 0 && !res.items.some((x) => x.id === selectedId)) {
-        setSelectedId(res.items[0].id)
+      } else if (selectEdge === 'last' && res.items.length > 0) {
+        setSelectedId(res.items[res.items.length - 1].id)
       } else if (res.items.length === 0) {
-        setSelectedId(null)
+        if (!paramId) setSelectedId(null)
+      } else if (!selectedId) {
+        setSelectedId(res.items[0].id)
+      } else if (selectedId !== paramId && !res.items.some((x) => x.id === selectedId)) {
+        setSelectedId(res.items[0].id)
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return
       toast.error('Erro ao carregar ocorrências')
     } finally {
-      setLoading(false)
+      if (listAbortRef.current === controller) {
+        setLoading(false)
+      }
     }
   }
 
   useEffect(() => {
     setPage(1)
     loadOccurrences(1)
+    return () => {
+      listAbortRef.current?.abort()
+    }
   }, [effectiveFilters])
 
   // Local location count fallback computed from loaded list
@@ -330,41 +376,76 @@ export function Occurrences({
     return map
   }, [occurrences])
 
-  // Load selected occurrence detail
+  // Load selected occurrence detail (cached + non-destructive loading to prevent UI/PDF reloads)
   useEffect(() => {
     if (!selectedId) {
+      detailAbortRef.current?.abort()
       setDetail(null)
       setActiveMapping(null)
+      setHighlightBBoxes(EMPTY_BBOXES)
+      setHighlightFieldKey(null)
+      setDetailLoading(false)
       return
     }
-    let isCancelled = false
+
+    const applyDetail = (data: OccurrenceDetail) => {
+      setDetail(data)
+      const preferred = pickPreferredMapping(
+        data.mappings,
+        currentPdfDocIdRef.current,
+        filters.document_ids
+      )
+      if (preferred) {
+        setActiveMapping(preferred)
+        const recBBoxes = preferred.field_bboxes?.['record'] || EMPTY_BBOXES
+        setHighlightBBoxes(recBBoxes)
+        setHighlightFieldKey(null)
+      } else {
+        setActiveMapping(null)
+        setHighlightBBoxes(EMPTY_BBOXES)
+        setHighlightFieldKey(null)
+      }
+    }
+
+    const cached = detailCacheRef.current.get(selectedId)
+    if (cached) {
+      detailAbortRef.current?.abort()
+      detailCacheRef.current.delete(selectedId)
+      detailCacheRef.current.set(selectedId, cached)
+      applyDetail(cached)
+      setDetailLoading(false)
+      return
+    }
+
+    detailAbortRef.current?.abort()
+    const controller = new AbortController()
+    detailAbortRef.current = controller
     setDetailLoading(true)
+
     occurrencesApi
-      .get(selectedId)
+      .get(selectedId, controller.signal)
       .then((data) => {
-        if (!isCancelled) {
-          setDetail(data)
-          if (data.mappings && data.mappings.length > 0) {
-            setActiveMapping(data.mappings[0])
-            const recBBoxes = data.mappings[0].field_bboxes?.['record'] || []
-            setHighlightBBoxes(recBBoxes)
-            setHighlightFieldKey(null)
-          } else {
-            setActiveMapping(null)
-            setHighlightBBoxes([])
-            setHighlightFieldKey(null)
-          }
+        if (controller.signal.aborted) return
+        detailCacheRef.current.delete(data.id)
+        detailCacheRef.current.set(data.id, data)
+        if (detailCacheRef.current.size > MAX_DETAIL_CACHE) {
+          const oldest = detailCacheRef.current.keys().next().value
+          if (oldest) detailCacheRef.current.delete(oldest)
         }
+        applyDetail(data)
       })
-      .catch(() => {
-        if (!isCancelled) toast.error('Erro ao carregar detalhes da ocorrência')
+      .catch((err) => {
+        if (err instanceof DOMException && err.name === 'AbortError') return
+        toast.error('Erro ao carregar detalhes da ocorrência')
       })
       .finally(() => {
-        if (!isCancelled) setDetailLoading(false)
+        if (detailAbortRef.current === controller) {
+          setDetailLoading(false)
+        }
       })
 
     return () => {
-      isCancelled = true
+      controller.abort()
     }
   }, [selectedId])
 
@@ -443,32 +524,48 @@ export function Occurrences({
       )
     )
     if (detail && detail.id === updatedSummary.id) {
-      setDetail((prev) => (prev ? { ...prev, ...updatedSummary } : null))
+      const merged = { ...detail, ...updatedSummary } as OccurrenceDetail
+      setDetail(merged)
+      detailCacheRef.current.set(merged.id, merged)
+    } else if (detailCacheRef.current.has(updatedSummary.id)) {
+      const prevCached = detailCacheRef.current.get(updatedSummary.id)!
+      detailCacheRef.current.set(updatedSummary.id, { ...prevCached, ...updatedSummary } as OccurrenceDetail)
     }
     window.dispatchEvent(new CustomEvent('atc:occurrence-updated'))
   }
 
-  // Prev / Next index helpers
+  // Prev / Next index helpers (supports crossing page boundaries)
   const currentIndex = occurrences.findIndex((x) => x.id === selectedId)
-  const hasPrevious = currentIndex > 0
-  const hasNext = currentIndex >= 0 && currentIndex < occurrences.length - 1
+  const globalIndex = currentIndex >= 0 ? (page - 1) * pageSize + currentIndex : undefined
+  const hasPrevious = currentIndex > 0 || page > 1
+  const hasNext =
+    (currentIndex >= 0 && currentIndex < occurrences.length - 1) ||
+    (currentIndex === occurrences.length - 1 && page < totalPages)
 
   const handlePrevious = () => {
-    if (hasPrevious) {
+    if (currentIndex > 0) {
       setSelectedId(occurrences[currentIndex - 1].id)
+    } else if (page > 1 && !loading) {
+      const prevPage = page - 1
+      setPage(prevPage)
+      loadOccurrences(prevPage, 'last')
     }
   }
 
   const handleNext = () => {
-    if (hasNext) {
+    if (currentIndex >= 0 && currentIndex < occurrences.length - 1) {
       setSelectedId(occurrences[currentIndex + 1].id)
+    } else if (page < totalPages && !loading) {
+      const nextPage = page + 1
+      setPage(nextPage)
+      loadOccurrences(nextPage, 'first')
     }
   }
 
   // Click-to-highlight field in PDF (auto-expands PDF panel if collapsed!)
   const handleHighlightField = (key: FieldKey) => {
     setHighlightFieldKey(key)
-    const bboxes = activeMapping?.field_bboxes?.[key] || []
+    const bboxes = activeMapping?.field_bboxes?.[key] || EMPTY_BBOXES
     setHighlightBBoxes(bboxes)
     if (layoutMode === 'list' && !isMobile) {
       setLayoutMode('split')
@@ -531,6 +628,7 @@ export function Occurrences({
   }, [occurrences, selectedId, detail, isMobile, currentIndex])
 
   const selectedPdfDocId = activeMapping?.pdf_document_id || detail?.primary_document_id
+  currentPdfDocIdRef.current = selectedPdfDocId
   const activeSortMeta = SORT_OPTIONS.find((s) => s.value === sortOrder) || SORT_OPTIONS[0]
 
   // Helper to compute visual group label when sorted by tree or sequential date+tree
@@ -582,8 +680,37 @@ export function Occurrences({
     })
   }
 
+  const handleClearDocumentFilter = () => {
+    setFilters((prev) => {
+      const next = { ...prev }
+      delete next.document_ids
+      return next
+    })
+    if (searchParams.has('document_ids')) {
+      const sp = new URLSearchParams(searchParams)
+      sp.delete('document_ids')
+      setSearchParams(sp, { replace: true })
+    }
+  }
+
   const layoutControls = (
     <div className="flex items-center gap-1.5 flex-wrap">
+      {/* Active PDF Document Filter Pill */}
+      {!hideFilterBar && filters.document_ids && filters.document_ids.length > 0 && (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30 text-[10px] font-bold">
+          <FileText className="size-2.5" />
+          <span>PDF filtrado ({filters.document_ids.length})</span>
+          <button
+            type="button"
+            onClick={handleClearDocumentFilter}
+            className="hover:text-foreground cursor-pointer"
+            title="Remover filtro de documento PDF"
+          >
+            <X className="size-2.5" />
+          </button>
+        </span>
+      )}
+
       {/* Quick Location Filter Active Pill */}
       {quickLocationPf && (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 text-[10px] font-mono font-bold">
@@ -844,14 +971,9 @@ export function Occurrences({
                 )}
               </div>
 
-              {/* Technical Sheet (overflow-hidden keeps top header bar locked & non-scrolling!) */}
+              {/* Technical Sheet (kept mounted during transitions to avoid screen flicker/reload) */}
               <div className="flex-1 overflow-hidden flex flex-col">
-                {detailLoading ? (
-                  <div className="flex-1 flex items-center justify-center text-muted-foreground p-8">
-                    <Loader2 className="size-6 animate-spin mr-2 text-primary" />
-                    <span>Carregando dados estruturados...</span>
-                  </div>
-                ) : detail ? (
+                {detail ? (
                   <OccurrenceTechnicalSheet
                     occurrence={detail}
                     activeMapping={activeMapping}
@@ -864,11 +986,17 @@ export function Occurrences({
                     onNext={handleNext}
                     hasPrevious={hasPrevious}
                     hasNext={hasNext}
-                    currentIndex={currentIndex}
-                    totalCount={occurrences.length}
+                    currentIndex={globalIndex}
+                    totalCount={total}
                     pdfCollapsed={pdfCollapsed}
                     onTogglePdfCollapse={() => setPdfCollapsed((v) => !v)}
+                    isRefreshing={detailLoading}
                   />
+                ) : detailLoading ? (
+                  <div className="flex-1 flex items-center justify-center text-muted-foreground p-8">
+                    <Loader2 className="size-6 animate-spin mr-2 text-primary" />
+                    <span>Carregando dados estruturados...</span>
+                  </div>
                 ) : (
                   <div className="flex-1 flex items-center justify-center text-muted-foreground p-8">
                     Selecione uma ocorrência para inspecionar
@@ -929,6 +1057,7 @@ export function Occurrences({
             {selectedPdfDocId ? (
               <ErrorBoundary fallbackTitle="Falha ao renderizar o visualizador PDF">
                 <PdfViewer
+                  key={selectedPdfDocId}
                   documentId={selectedPdfDocId}
                   activeMapping={activeMapping}
                   highlightFieldKey={highlightFieldKey}
@@ -944,11 +1073,18 @@ export function Occurrences({
 
           {detail && !isMobile && (
             <div className="w-96 border-l bg-background shadow-2xl h-full flex flex-col z-20 overflow-hidden">
-              <div className="p-2 border-b bg-card flex items-center justify-between shrink-0">
-                <span className="font-bold text-xs truncate max-w-[200px]">{detail.titulo}</span>
-                <Button size="xs" variant="ghost" onClick={() => setLayoutMode('split')}>
-                  Modo Dividido
-                </Button>
+              <div className="p-2 border-b bg-card flex items-center justify-between gap-2 shrink-0">
+                <span className="font-bold text-xs truncate max-w-[180px]">{detail.titulo}</span>
+                <div className="flex items-center gap-1 shrink-0">
+                  {totalPages > 1 && (
+                    <span className="text-[10px] font-mono text-muted-foreground">
+                      p.{page}/{totalPages}
+                    </span>
+                  )}
+                  <Button size="xs" variant="ghost" onClick={() => setLayoutMode('split')}>
+                    Modo Dividido
+                  </Button>
+                </div>
               </div>
               <div className="flex-1 overflow-hidden flex flex-col">
                 <OccurrenceTechnicalSheet
@@ -963,8 +1099,8 @@ export function Occurrences({
                   onNext={handleNext}
                   hasPrevious={hasPrevious}
                   hasNext={hasNext}
-                  currentIndex={currentIndex}
-                  totalCount={occurrences.length}
+                  currentIndex={globalIndex}
+                  totalCount={total}
                 />
               </div>
             </div>
@@ -1071,7 +1207,7 @@ export function Occurrences({
                 <ChevronLeft className="size-4" />
               </Button>
               <span className="font-mono text-[10px] text-muted-foreground px-1 select-none">
-                {currentIndex >= 0 ? `${currentIndex + 1}/${occurrences.length}` : ''}
+                {globalIndex !== undefined ? `${globalIndex + 1}/${total}` : ''}
               </span>
               <Button
                 variant="outline"
@@ -1105,8 +1241,8 @@ export function Occurrences({
                   onNext={handleNext}
                   hasPrevious={hasPrevious}
                   hasNext={hasNext}
-                  currentIndex={currentIndex}
-                  totalCount={occurrences.length}
+                  currentIndex={globalIndex}
+                  totalCount={total}
                   isMobileModal={true}
                   onCloseMobile={handleCloseMobileModal}
                   onViewPdfMobile={() => setMobileViewTab('pdf')}
@@ -1117,6 +1253,7 @@ export function Occurrences({
                 {selectedPdfDocId ? (
                   <ErrorBoundary fallbackTitle="Falha ao renderizar PDF no dispositivo móvel">
                     <PdfViewer
+                      key={selectedPdfDocId}
                       documentId={selectedPdfDocId}
                       activeMapping={activeMapping}
                       highlightFieldKey={highlightFieldKey}

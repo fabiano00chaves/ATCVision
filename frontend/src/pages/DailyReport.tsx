@@ -1,9 +1,11 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import { dailyApi, dashboardsApi, documentsApi, occurrencesApi, presetsApi, reportsApi } from '@/api'
+import { filtersToReportJson } from '@/api/filters'
 import type {
   DailyMode,
   DailyWindow,
   DateMode,
+  ExportFormat,
   Kpis,
   OccurrenceFilters,
   PdfDocument,
@@ -14,6 +16,14 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -38,6 +48,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Copy,
   Database,
   Download,
   FileSpreadsheet,
@@ -60,7 +71,7 @@ import {
   Zap,
 } from 'lucide-react'
 import { toast } from 'sonner'
-import { cn } from '@/lib/utils'
+import { cn, copyToClipboard, downloadBlob } from '@/lib/utils'
 import { QuickbarPresetSelect } from '@/components/filters/QuickbarPresetSelect'
 import { PresetManagerModal } from '@/components/presets/PresetManagerModal'
 
@@ -87,6 +98,7 @@ export function DailyReport() {
   const [accumDays, setAccumDays] = useState<number>(3)
   const [refDate, setRefDate] = useState<string>('')
   const [windowInfo, setWindowInfo] = useState<DailyWindow | null>(null)
+  const [windowReady, setWindowReady] = useState<boolean>(false)
   const [dailySort, setDailySort] = useState<SortKey>('abertura_desc')
   const [kpiRefreshTick, setKpiRefreshTick] = useState(0)
 
@@ -149,56 +161,75 @@ export function DailyReport() {
     return () => window.removeEventListener('atc:occurrence-updated', onOccUpdated)
   }, [])
 
-  // 3. Fetch real-time counts and KPIs for the active window or selected PDFs
+  // 3. Resolve daily window only when window parameters change (never reset windowInfo on KPI-only refreshes)
   useEffect(() => {
     let active = true
 
-    async function fetchWindowAndCounts() {
+    async function fetchWindow() {
+      if (selectedDocIds.length > 0) {
+        setWindowInfo(null)
+        setWindowReady(true)
+        return
+      }
       try {
-        let win: DailyWindow | null = null
-        if (selectedDocIds.length === 0) {
-          win = await dailyApi.window(mode, accumDays, refDate || undefined)
-          if (!active) return
-          setWindowInfo(win)
-        } else {
-          setWindowInfo(null)
-        }
-
-        // Base window criteria
-        const baseCriteria: OccurrenceFilters = {}
-        if (selectedDocIds.length > 0) {
-          baseCriteria.document_ids = selectedDocIds
-        } else if (win) {
-          baseCriteria.start = win.start
-          baseCriteria.end = win.end
-          baseCriteria.date_mode = dateMode
-        }
-
-        // Fetch overall KPI counts
-        dashboardsApi.kpis(baseCriteria).then((data) => {
-          if (active) setKpis(data)
-        }).catch(() => {})
-
-        // Single call for total and all preset counts in window (eliminates N+1 queries)
-        occurrencesApi.counts(baseCriteria).then((data) => {
-          if (!active) return
-          setTotalCountInWindow(data.total)
-          const countMap: Record<string, number> = {}
-          for (const item of data.presets || []) {
-            countMap[item.preset_id] = item.count
-          }
-          setPresetCounts(countMap)
-        }).catch(() => {})
+        const win = await dailyApi.window(mode, accumDays, refDate || undefined)
+        if (!active) return
+        setWindowInfo((prev) =>
+          prev && prev.start === win.start && prev.end === win.end && prev.label === win.label
+            ? prev
+            : win
+        )
       } catch {
         // Fallback
+      } finally {
+        if (active) setWindowReady(true)
       }
     }
 
-    fetchWindowAndCounts()
+    fetchWindow()
     return () => {
       active = false
     }
-  }, [mode, dateMode, accumDays, refDate, selectedDocIds, presets, kpiRefreshTick])
+  }, [mode, accumDays, refDate, selectedDocIds])
+
+  // 4. Fetch real-time counts and KPIs for the active window or selected PDFs
+  useEffect(() => {
+    if (!windowReady) return
+    let active = true
+
+    const baseCriteria: OccurrenceFilters = {}
+    if (selectedDocIds.length > 0) {
+      baseCriteria.document_ids = selectedDocIds
+    } else if (windowInfo) {
+      baseCriteria.start = windowInfo.start
+      baseCriteria.end = windowInfo.end
+      baseCriteria.date_mode = dateMode
+    }
+
+    dashboardsApi
+      .kpis(baseCriteria)
+      .then((data) => {
+        if (active) setKpis(data)
+      })
+      .catch(() => {})
+
+    occurrencesApi
+      .counts(baseCriteria)
+      .then((data) => {
+        if (!active) return
+        setTotalCountInWindow(data.total)
+        const countMap: Record<string, number> = {}
+        for (const item of data.presets || []) {
+          countMap[item.preset_id] = item.count
+        }
+        setPresetCounts(countMap)
+      })
+      .catch(() => {})
+
+    return () => {
+      active = false
+    }
+  }, [windowReady, windowInfo, dateMode, selectedDocIds, presets, kpiRefreshTick])
 
   // Preset Handlers
   const handlePresetSelect = (preset: Preset) => {
@@ -251,62 +282,94 @@ export function DailyReport() {
     }))
   }
 
-  // Merge Routine Window into Query Filters
-  const computedFilters: OccurrenceFilters = {
-    ...filters,
-    sort: dailySort,
-  }
-
-  if (selectedDocIds.length > 0) {
-    computedFilters.document_ids = selectedDocIds
-    delete computedFilters.start
-    delete computedFilters.end
-    delete computedFilters.date_mode
-  } else if (windowInfo) {
-    computedFilters.start = windowInfo.start
-    computedFilters.end = windowInfo.end
-    computedFilters.date_mode = dateMode
-  }
+  // Merge Routine Window into Query Filters (memoized to prevent unnecessary child refetches/page resets)
+  const computedFilters: OccurrenceFilters = useMemo(() => {
+    const merged: OccurrenceFilters = {
+      ...filters,
+      sort: dailySort,
+    }
+    if (selectedDocIds.length > 0) {
+      merged.document_ids = selectedDocIds
+      delete merged.start
+      delete merged.end
+      delete merged.date_mode
+    } else if (windowInfo) {
+      merged.start = windowInfo.start
+      merged.end = windowInfo.end
+      merged.date_mode = dateMode
+    }
+    return merged
+  }, [filters, dailySort, selectedDocIds, windowInfo, dateMode])
 
   const [exporting, setExporting] = useState<boolean>(false)
+  const [textModalOpen, setTextModalOpen] = useState<boolean>(false)
+  const [exportedText, setExportedText] = useState<string>('')
+
+  const DAILY_EXPORT_FIELDS = [
+    'nota_ordem',
+    'posicao_funcional',
+    'titulo_resumo',
+    'tipo',
+    'turno_abertura',
+    'datas_cronologia',
+    'pane',
+    'jump',
+    'defeito_causa',
+    'status_atc',
+    'executantes_hh',
+    'comentarios_atc',
+  ]
 
   const handleExportDaily = async (
-    fmt: 'pdf' | 'xlsx' | 'csv' | 'whatsapp',
+    fmt: ExportFormat,
     scopeOverride: 'all' | 'meeting' = 'all'
   ) => {
     setExporting(true)
     try {
       const prefix = scopeOverride === 'meeting' ? 'Pauta Reunião Diária ATC' : 'Relatório Diário ATC'
-      const headerTitle = windowInfo?.label
-        ? `${prefix} — ${windowInfo.label}`
-        : `${prefix} — ATC Vision`
+      let contextLabel = 'ATC Vision'
+      if (selectedDocIds.length > 0) {
+        const names = recentDocs
+          .filter((d) => selectedDocIds.includes(d.id))
+          .map((d) => d.filename)
+        contextLabel =
+          names.length === 1
+            ? names[0]
+            : names.length > 1
+              ? `${names.length} PDFs (${names[0]}, ...)`
+              : `${selectedDocIds.length} PDF(s)`
+      } else if (windowInfo?.label) {
+        contextLabel = windowInfo.label
+      }
+      const headerTitle = `${prefix} — ${contextLabel}`
 
       const res = await reportsApi.generate({
         header_title: headerTitle,
+        selected_fields: DAILY_EXPORT_FIELDS,
         format: fmt,
         scope: scopeOverride,
-        filters: computedFilters,
+        filters: filtersToReportJson(computedFilters),
         include_atc_comments: true,
       })
 
       if (res.kind === 'json') {
-        await navigator.clipboard.writeText(res.data.text)
-        toast.success(
-          scopeOverride === 'meeting'
-            ? 'Pauta da Reunião copiada para a área de transferência!'
-            : 'Resumo de turno copiado para a área de transferência!'
-        )
+        const copied = await copyToClipboard(res.data.text)
+        if (copied) {
+          toast.success(
+            scopeOverride === 'meeting'
+              ? 'Pauta da Reunião copiada para a área de transferência!'
+              : fmt === 'markdown'
+                ? 'Markdown copiado para a área de transferência!'
+                : 'Resumo de turno copiado para a área de transferência!'
+          )
+        } else {
+          setExportedText(res.data.text)
+          setTextModalOpen(true)
+          toast.info('Texto gerado! Copie usando o botão abaixo.')
+        }
       } else {
-        const url = window.URL.createObjectURL(res.data.blob)
-        const a = document.createElement('a')
-        a.href = url
-        a.download =
-          res.data.filename ||
-          `${scopeOverride === 'meeting' ? 'pauta_reuniao' : 'relatorio_diario'}_atc.${fmt}`
-        document.body.appendChild(a)
-        a.click()
-        window.URL.revokeObjectURL(url)
-        document.body.removeChild(a)
+        const fallbackName = `${scopeOverride === 'meeting' ? 'pauta_reuniao' : 'relatorio_diario'}_atc.${fmt}`
+        downloadBlob(res.data.blob, res.data.filename || fallbackName)
         toast.success(`Relatório ${fmt.toUpperCase()} exportado com sucesso!`)
       }
     } catch (err: any) {
@@ -340,6 +403,107 @@ export function DailyReport() {
   const activeFiltersCount = countActiveFilters(filters)
   const isDocFiltered = selectedDocIds.length > 0
   const activePreset = presets.find((p) => p.id === filters.preset_id)
+
+  const renderExportMenuContent = () => (
+    <DropdownMenuContent align="end" className="w-64 text-xs">
+      <DropdownMenuLabel className="text-[10px] uppercase tracking-wider text-muted-foreground">
+        Rotina Completa (Filtros Atuais)
+      </DropdownMenuLabel>
+      <DropdownMenuItem onClick={() => handleExportDaily('pdf', 'all')} className="gap-2 cursor-pointer">
+        <FileText className="size-4 text-red-500" />
+        <div className="flex flex-col">
+          <span className="font-semibold">Relatório em PDF</span>
+          <span className="text-[10px] text-muted-foreground">Layout executivo A4</span>
+        </div>
+      </DropdownMenuItem>
+      <DropdownMenuItem onClick={() => handleExportDaily('xlsx', 'all')} className="gap-2 cursor-pointer">
+        <FileSpreadsheet className="size-4 text-emerald-600" />
+        <div className="flex flex-col">
+          <span className="font-semibold">Planilha Excel (.xlsx)</span>
+          <span className="text-[10px] text-muted-foreground">Com autofiltro e dados SAP</span>
+        </div>
+      </DropdownMenuItem>
+      <DropdownMenuItem onClick={() => handleExportDaily('csv', 'all')} className="gap-2 cursor-pointer">
+        <Database className="size-4 text-blue-500" />
+        <div className="flex flex-col">
+          <span className="font-semibold">Arquivo CSV</span>
+          <span className="text-[10px] text-muted-foreground">UTF-8 estruturado</span>
+        </div>
+      </DropdownMenuItem>
+      <DropdownMenuItem onClick={() => handleExportDaily('whatsapp', 'all')} className="gap-2 cursor-pointer">
+        <MessageSquare className="size-4 text-emerald-500" />
+        <div className="flex flex-col">
+          <span className="font-semibold">Copiar p/ WhatsApp / Teams</span>
+          <span className="text-[10px] text-muted-foreground">Texto formatado com emojis</span>
+        </div>
+      </DropdownMenuItem>
+      <DropdownMenuItem onClick={() => handleExportDaily('markdown', 'all')} className="gap-2 cursor-pointer">
+        <FileText className="size-4 text-sky-500" />
+        <div className="flex flex-col">
+          <span className="font-semibold">Copiar em Markdown</span>
+          <span className="text-[10px] text-muted-foreground">Documentação e atas</span>
+        </div>
+      </DropdownMenuItem>
+
+      <DropdownMenuSeparator />
+      <DropdownMenuLabel className="text-[10px] uppercase tracking-wider text-violet-500">
+        Pauta da Reunião Diária ({kpis?.meeting_count || 0})
+      </DropdownMenuLabel>
+      <DropdownMenuItem
+        disabled={!kpis?.meeting_count}
+        onClick={() => handleExportDaily('pdf', 'meeting')}
+        className="gap-2 cursor-pointer"
+      >
+        <Presentation className="size-4 text-violet-500" />
+        <div className="flex flex-col">
+          <span className="font-semibold">PDF Somente Pauta da Reunião</span>
+          <span className="text-[10px] text-muted-foreground">Apenas registros destacados</span>
+        </div>
+      </DropdownMenuItem>
+      <DropdownMenuItem
+        disabled={!kpis?.meeting_count}
+        onClick={() => handleExportDaily('xlsx', 'meeting')}
+        className="gap-2 cursor-pointer"
+      >
+        <FileSpreadsheet className="size-4 text-violet-500" />
+        <div className="flex flex-col">
+          <span className="font-semibold">Excel Pauta da Reunião</span>
+          <span className="text-[10px] text-muted-foreground">Planilha dos itens destacados</span>
+        </div>
+      </DropdownMenuItem>
+      <DropdownMenuItem
+        disabled={!kpis?.meeting_count}
+        onClick={() => handleExportDaily('csv', 'meeting')}
+        className="gap-2 cursor-pointer"
+      >
+        <Database className="size-4 text-violet-500" />
+        <div className="flex flex-col">
+          <span className="font-semibold">CSV Pauta da Reunião</span>
+          <span className="text-[10px] text-muted-foreground">Dados estruturados da pauta</span>
+        </div>
+      </DropdownMenuItem>
+      <DropdownMenuItem
+        disabled={!kpis?.meeting_count}
+        onClick={() => handleExportDaily('whatsapp', 'meeting')}
+        className="gap-2 cursor-pointer"
+      >
+        <MessageSquare className="size-4 text-violet-500" />
+        <div className="flex flex-col">
+          <span className="font-semibold">WhatsApp Pauta da Reunião</span>
+          <span className="text-[10px] text-muted-foreground">Resumo dos itens selecionados</span>
+        </div>
+      </DropdownMenuItem>
+      {(kpis?.meeting_count || 0) > 0 && (
+        <DropdownMenuItem
+          onClick={handleClearMeetingAgenda}
+          className="gap-2 cursor-pointer text-amber-600 dark:text-amber-400"
+        >
+          <RotateCcw className="size-4" />
+          <span className="font-semibold">Limpar Pauta da Reunião</span>
+        </DropdownMenuItem>
+      )}
+    </DropdownMenuContent>
+  )
 
   return (
     <div className="flex h-full w-full overflow-hidden bg-background">
@@ -451,48 +615,7 @@ export function DailyReport() {
                       <ChevronDown className="size-2.5 text-muted-foreground" />
                     </Button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="w-56 text-xs">
-                    <DropdownMenuItem
-                      onClick={() => handleExportDaily('pdf')}
-                      className="gap-2 cursor-pointer"
-                    >
-                      <FileText className="size-4 text-red-500" />
-                      <div className="flex flex-col">
-                        <span className="font-semibold">Relatório em PDF</span>
-                        <span className="text-[10px] text-muted-foreground">Layout executivo A4</span>
-                      </div>
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onClick={() => handleExportDaily('xlsx')}
-                      className="gap-2 cursor-pointer"
-                    >
-                      <FileSpreadsheet className="size-4 text-emerald-600" />
-                      <div className="flex flex-col">
-                        <span className="font-semibold">Planilha Excel (.xlsx)</span>
-                        <span className="text-[10px] text-muted-foreground">Com autofiltro e dados SAP</span>
-                      </div>
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onClick={() => handleExportDaily('csv')}
-                      className="gap-2 cursor-pointer"
-                    >
-                      <Database className="size-4 text-blue-500" />
-                      <div className="flex flex-col">
-                        <span className="font-semibold">Arquivo CSV</span>
-                        <span className="text-[10px] text-muted-foreground">UTF-8 estruturado</span>
-                      </div>
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onClick={() => handleExportDaily('whatsapp')}
-                      className="gap-2 cursor-pointer"
-                    >
-                      <MessageSquare className="size-4 text-emerald-500" />
-                      <div className="flex flex-col">
-                        <span className="font-semibold">Copiar p/ WhatsApp / Teams</span>
-                        <span className="text-[10px] text-muted-foreground">Texto formatado com emojis</span>
-                      </div>
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
+                  {renderExportMenuContent()}
                 </DropdownMenu>
 
                 <Tooltip>
@@ -581,6 +704,21 @@ export function DailyReport() {
                   >
                     Pós-Feriado ({accumDays}d)
                   </Button>
+
+                  {mode === 'days' && selectedDocIds.length === 0 && (
+                    <Input
+                      type="number"
+                      min={1}
+                      max={30}
+                      value={accumDays}
+                      onChange={(e) => {
+                        const v = Math.min(30, Math.max(1, Number(e.target.value) || 1))
+                        setAccumDays(v)
+                      }}
+                      title="Quantidade de dias acumulados (1 a 30)"
+                      className="h-7 w-14 text-xs font-mono text-center px-1 bg-background shrink-0"
+                    />
+                  )}
 
                   <Button
                     size="xs"
@@ -675,9 +813,13 @@ export function DailyReport() {
                     </div>
                   )}
 
-                  {windowInfo && (
-                    <Badge variant="outline" className="text-[10px] font-mono font-medium max-w-[240px] truncate hidden sm:inline-flex">
-                      {isDocFiltered ? `Filtrando ${selectedDocIds.length} PDF(s)` : windowInfo.label}
+                  {(windowInfo || isDocFiltered) && (
+                    <Badge
+                      variant="outline"
+                      title={isDocFiltered ? `Filtrando ${selectedDocIds.length} PDF(s)` : windowInfo?.label}
+                      className="text-[10px] font-mono font-medium whitespace-nowrap hidden sm:inline-flex"
+                    >
+                      {isDocFiltered ? `Filtrando ${selectedDocIds.length} PDF(s)` : windowInfo?.label}
                     </Badge>
                   )}
 
@@ -720,87 +862,7 @@ export function DailyReport() {
                         <ChevronDown className="size-3 text-muted-foreground ml-0.5" />
                       </Button>
                     </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="w-64 text-xs">
-                      <DropdownMenuLabel className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                        Rotina Completa (Filtros Atuais)
-                      </DropdownMenuLabel>
-                      <DropdownMenuItem
-                        onClick={() => handleExportDaily('pdf', 'all')}
-                        className="gap-2 cursor-pointer"
-                      >
-                        <FileText className="size-4 text-red-500" />
-                        <div className="flex flex-col">
-                          <span className="font-semibold">Relatório em PDF</span>
-                          <span className="text-[10px] text-muted-foreground">Layout executivo A4</span>
-                        </div>
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        onClick={() => handleExportDaily('xlsx', 'all')}
-                        className="gap-2 cursor-pointer"
-                      >
-                        <FileSpreadsheet className="size-4 text-emerald-600" />
-                        <div className="flex flex-col">
-                          <span className="font-semibold">Planilha Excel (.xlsx)</span>
-                          <span className="text-[10px] text-muted-foreground">Com autofiltro e dados SAP</span>
-                        </div>
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        onClick={() => handleExportDaily('csv', 'all')}
-                        className="gap-2 cursor-pointer"
-                      >
-                        <Database className="size-4 text-blue-500" />
-                        <div className="flex flex-col">
-                          <span className="font-semibold">Arquivo CSV</span>
-                          <span className="text-[10px] text-muted-foreground">UTF-8 estruturado</span>
-                        </div>
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        onClick={() => handleExportDaily('whatsapp', 'all')}
-                        className="gap-2 cursor-pointer"
-                      >
-                        <MessageSquare className="size-4 text-emerald-500" />
-                        <div className="flex flex-col">
-                          <span className="font-semibold">Copiar p/ WhatsApp / Teams</span>
-                          <span className="text-[10px] text-muted-foreground">Texto formatado com emojis</span>
-                        </div>
-                      </DropdownMenuItem>
-
-                      <DropdownMenuSeparator />
-                      <DropdownMenuLabel className="text-[10px] uppercase tracking-wider text-violet-500">
-                        Pauta da Reunião Diária ({kpis?.meeting_count || 0})
-                      </DropdownMenuLabel>
-                      <DropdownMenuItem
-                        disabled={!kpis?.meeting_count}
-                        onClick={() => handleExportDaily('pdf', 'meeting')}
-                        className="gap-2 cursor-pointer"
-                      >
-                        <Presentation className="size-4 text-violet-500" />
-                        <div className="flex flex-col">
-                          <span className="font-semibold">PDF Somente Pauta da Reunião</span>
-                          <span className="text-[10px] text-muted-foreground">Apenas registros destacados</span>
-                        </div>
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        disabled={!kpis?.meeting_count}
-                        onClick={() => handleExportDaily('whatsapp', 'meeting')}
-                        className="gap-2 cursor-pointer"
-                      >
-                        <MessageSquare className="size-4 text-violet-500" />
-                        <div className="flex flex-col">
-                          <span className="font-semibold">WhatsApp Pauta da Reunião</span>
-                          <span className="text-[10px] text-muted-foreground">Resumo dos itens selecionados</span>
-                        </div>
-                      </DropdownMenuItem>
-                      {(kpis?.meeting_count || 0) > 0 && (
-                        <DropdownMenuItem
-                          onClick={handleClearMeetingAgenda}
-                          className="gap-2 cursor-pointer text-amber-600 dark:text-amber-400"
-                        >
-                          <RotateCcw className="size-4" />
-                          <span className="font-semibold">Limpar Pauta da Reunião</span>
-                        </DropdownMenuItem>
-                      )}
-                    </DropdownMenuContent>
+                    {renderExportMenuContent()}
                   </DropdownMenu>
 
                   {/* Collapse Top Bar Button */}
@@ -953,14 +1015,21 @@ export function DailyReport() {
 
         {/* ----------------- OCCURRENCES MAIN FEED & VIEWER ----------------- */}
         <div className="flex-1 overflow-hidden">
-          <Occurrences
-            initialFilters={computedFilters}
-            hideFilterBar={true}
-            onSortChange={setDailySort}
-            onFilterLocationExternal={(pf) =>
-              setFilters((prev) => ({ ...prev, fl_prefixes: pf ? [pf] : undefined }))
-            }
-          />
+          {windowReady ? (
+            <Occurrences
+              initialFilters={computedFilters}
+              hideFilterBar={true}
+              onSortChange={setDailySort}
+              onFilterLocationExternal={(pf) =>
+                setFilters((prev) => ({ ...prev, fl_prefixes: pf ? [pf] : undefined }))
+              }
+            />
+          ) : (
+            <div className="flex h-full items-center justify-center text-xs text-muted-foreground gap-2">
+              <Loader2 className="size-4 animate-spin text-primary" />
+              <span>Calculando janela do turno...</span>
+            </div>
+          )}
         </div>
       </div>
 
@@ -972,6 +1041,36 @@ export function DailyReport() {
         onSelectPreset={handlePresetSelect}
         onSuccess={loadPresets}
       />
+
+      <Dialog open={textModalOpen} onOpenChange={setTextModalOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="text-sm font-semibold">Resumo Exportado</DialogTitle>
+            <DialogDescription className="text-xs">
+              Copie o conteúdo formatado abaixo para enviar à equipe.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="p-3 bg-muted/60 rounded-md border font-mono text-[11px] whitespace-pre-wrap max-h-80 overflow-y-auto leading-relaxed">
+            {exportedText}
+          </div>
+          <DialogFooter>
+            <Button variant="ghost" size="sm" onClick={() => setTextModalOpen(false)}>
+              Fechar
+            </Button>
+            <Button
+              size="sm"
+              onClick={async () => {
+                if (await copyToClipboard(exportedText)) {
+                  toast.success('Copiado!')
+                  setTextModalOpen(false)
+                }
+              }}
+            >
+              <Copy className="size-3.5 mr-1.5" /> Copiar
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

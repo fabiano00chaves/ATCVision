@@ -31,6 +31,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
+import { ARVORES } from '@/lib/labels'
 
 interface PresetEditorModalProps {
   open: boolean
@@ -62,8 +63,6 @@ const AVAILABLE_COLORS = [
   { hex: '#06b6d4', label: 'Ciano' },
   { hex: '#ec4899', label: 'Rosa' },
 ]
-
-const ARVORES = ['BOF1', 'SLM1', 'CCS1', 'CCS2', 'CCS3', 'PCC1', 'COM0'] as const
 
 export function PresetEditorModal({
   open,

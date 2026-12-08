@@ -22,7 +22,7 @@ from app.schemas.dashboard import (
     MatrixCell,
     QualityCard,
 )
-from app.services.occurrence_service import apply_occurrence_filters
+from app.services.occurrence_service import apply_occurrence_filters, get_system_settings, plant_now_naive
 
 router = APIRouter()
 
@@ -68,23 +68,23 @@ async def get_kpis(
         by_especialidade[o.especialidade] += 1
         arv = o.arvore_planta or "OUTRA"
         by_arvore_counts[arv] += 1
-        if o.teve_pane:
-            by_arvore_pane[arv] += o.duracao_pane_min
         if o.turno:
             by_turno[o.turno] += 1
 
+        pane_dur = 0.0
         if o.teve_pane:
             pane_count += 1
-            pane_total_min += o.duracao_pane_min
-            dur = o.duracao_pane_min if o.duracao_pane_min > 0 else (o.duracao_avaria_min or 0.0)
-            if dur > 0:
-                pane_durations.append(dur)
-                pane_durations_arvore[arv].append(dur)
-                pane_durations_esp[o.especialidade].append(dur)
+            pane_dur = o.duracao_pane_min if (o.duracao_pane_min or 0) > 0 else (o.duracao_avaria_min or 0.0)
+            pane_total_min += pane_dur
+            by_arvore_pane[arv] += pane_dur
+            if pane_dur > 0:
+                pane_durations.append(pane_dur)
+                pane_durations_arvore[arv].append(pane_dur)
+                pane_durations_esp[o.especialidade].append(pane_dur)
 
         if o.tem_jump_force:
             jump_count += 1
-            if o.jump_status != "RETIRADO":
+            if (o.jump_status or "PENDENTE") != "RETIRADO":
                 jump_pendentes += 1
 
         if getattr(o, "flag_destaque_reuniao", False):
@@ -92,43 +92,51 @@ async def get_kpis(
         if o.flag_relevante:
             relevant_count += 1
 
-        hh_total_min += o.hh_total_minutos
+        hh_total_min += int(o.hh_total_minutos or 0)
 
-        if o.data_abertura:
-            d_str = o.data_abertura.isoformat()
+        date_mode = str(filters.get("date_mode") or "abertura").lower()
+        bucket_date = None
+        if date_mode in ("confirmacao", "atividade") and getattr(o, "ultima_confirmacao_em", None):
+            bucket_date = o.ultima_confirmacao_em.date()
+        if bucket_date is None:
+            bucket_date = o.data_abertura or (o.abertura_timestamp.date() if o.abertura_timestamp else None)
+        if bucket_date:
+            d_str = bucket_date.isoformat()
             by_day_dict[d_str][o.tipo_ocorrencia] = by_day_dict[d_str].get(o.tipo_ocorrencia, 0) + 1
             if o.teve_pane:
-                by_day_dict[d_str]["pane_min"] += o.duracao_pane_min
+                by_day_dict[d_str]["pane_min"] += pane_dur
 
     mttr_min = round(sum(pane_durations) / len(pane_durations), 1) if pane_durations else None
 
-    mttr_by_arvore = [
-        {"arvore": arv, "mttr_min": round(sum(durs) / len(durs), 1), "count": len(durs)}
-        for arv, durs in pane_durations_arvore.items()
-    ]
-    mttr_by_esp = [
-        {"especialidade": esp, "mttr_min": round(sum(durs) / len(durs), 1), "count": len(durs)}
-        for esp, durs in pane_durations_esp.items()
-    ]
+    mttr_by_arvore = sorted(
+        [
+            {"arvore": arv, "mttr_min": round(sum(durs) / len(durs), 1), "count": len(durs)}
+            for arv, durs in pane_durations_arvore.items()
+        ],
+        key=lambda x: (-x["count"], x["arvore"]),
+    )
+    mttr_by_esp = sorted(
+        [
+            {"especialidade": esp, "mttr_min": round(sum(durs) / len(durs), 1), "count": len(durs)}
+            for esp, durs in pane_durations_esp.items()
+        ],
+        key=lambda x: (-x["count"], x["especialidade"]),
+    )
 
     by_day = [
         DayBreakdown(
             date=d,
-            CORRETIVA=data.get("CORRETIVA", 0),
-            NOTIFICACAO_GERAL=data.get("NOTIFICACAO_GERAL", 0),
-            PREVENTIVA_CONDICAO=data.get("PREVENTIVA_CONDICAO", 0),
-            PREVENTIVA_TEMPO=data.get("PREVENTIVA_TEMPO", 0),
-            pane_min=round(data.get("pane_min", 0.0), 1),
+            **{k: (round(v, 1) if k == "pane_min" else v) for k, v in data.items()},
         )
         for d, data in sorted(by_day_dict.items())
     ]
 
     return KpisOut(
         total=total,
-        by_tipo=[{"tipo": k, "count": v} for k, v in by_tipo.items()],
-        by_especialidade=[{"especialidade": k, "count": v} for k, v in by_especialidade.items()],
-        by_arvore=[{"arvore": k, "count": v, "pane_min": round(by_arvore_pane[k], 1)} for k, v in by_arvore_counts.items()],
-        by_turno=[{"turno": k, "count": v} for k, v in by_turno.items()],
+        by_tipo=sorted([{"tipo": k, "count": v} for k, v in by_tipo.items()], key=lambda x: (-x["count"], x["tipo"])),
+        by_especialidade=sorted([{"especialidade": k, "count": v} for k, v in by_especialidade.items()], key=lambda x: (-x["count"], x["especialidade"])),
+        by_arvore=sorted([{"arvore": k, "count": v, "pane_min": round(by_arvore_pane[k], 1)} for k, v in by_arvore_counts.items()], key=lambda x: (-x["count"], x["arvore"])),
+        by_turno=sorted([{"turno": k, "count": v} for k, v in by_turno.items()], key=lambda x: (-x["count"], x["turno"])),
         pane_count=pane_count,
         pane_total_min=round(pane_total_min, 1),
         jump_count=jump_count,
@@ -152,30 +160,24 @@ async def get_bad_actors(
     current_user: User = Depends(get_current_user),
 ):
     from app.core.config import settings
-    from app.services.occurrence_service import get_system_settings
     sys_settings = await get_system_settings(db)
     if days is None:
         days = int(sys_settings.get("bad_actor_default_days", settings.BAD_ACTOR_DEFAULT_DAYS))
 
-    now_dt = datetime.now(timezone.utc).replace(tzinfo=None)
-    since_dt = now_dt - timedelta(days=days)
-
     filters = dict(request.query_params)
-    # The bad actors endpoint specifically defines its time window via `days`
-    filters.pop("start", None)
-    filters.pop("end", None)
     filters.pop("days", None)
     filters.pop("min_count", None)
 
-    query = (
-        select(Occurrence)
-        .where(
-            Occurrence.posicao_funcional.isnot(None),
-            Occurrence.abertura_timestamp >= since_dt,
-        )
-    )
+    has_explicit_window = bool(filters.get("start") or filters.get("end"))
+    query = select(Occurrence).where(Occurrence.posicao_funcional.isnot(None))
+
+    if not has_explicit_window:
+        now_dt = plant_now_naive(sys_settings.get("timezone"))
+        since_dt = now_dt - timedelta(days=days)
+        query = query.where(Occurrence.abertura_timestamp >= since_dt)
+
     query = await apply_occurrence_filters(query, filters, db)
-    query = query.order_by(Occurrence.abertura_timestamp.desc())
+    query = query.order_by(Occurrence.abertura_timestamp.desc().nulls_last())
 
     res = await db.execute(query)
     occurrences = res.scalars().all()
@@ -188,13 +190,21 @@ async def get_bad_actors(
     bad_actors = []
     for pf, items in groups.items():
         if len(items) >= min_count:
-            pane_sum = sum(o.duracao_pane_min for o in items if o.teve_pane)
-            desc_str = items[0].descricao_posicao_funcional or items[0].descricao_curta_objeto
+            pane_sum = sum(
+                (o.duracao_pane_min if (o.duracao_pane_min or 0) > 0 else (o.duracao_avaria_min or 0.0))
+                for o in items
+                if o.teve_pane
+            )
+            desc_str = next(
+                (o.descricao_posicao_funcional or o.descricao_curta_objeto for o in items if o.descricao_posicao_funcional or o.descricao_curta_objeto),
+                None,
+            )
+            arvore_str = next((o.arvore_planta for o in items if o.arvore_planta), None)
             bad_actors.append(
                 BadActorItem(
                     posicao_funcional=pf,
                     descricao=desc_str,
-                    arvore=items[0].arvore_planta,
+                    arvore=arvore_str,
                     count=len(items),
                     pane_min=round(pane_sum, 1),
                     last_at=items[0].abertura_timestamp,
@@ -204,7 +214,7 @@ async def get_bad_actors(
                             "titulo": o.titulo,
                             "abertura_timestamp": o.abertura_timestamp,
                             "teve_pane": o.teve_pane,
-                            "duracao_pane_min": o.duracao_pane_min,
+                            "duracao_pane_min": o.duracao_pane_min if (o.duracao_pane_min or 0) > 0 else (o.duracao_avaria_min or 0.0),
                         }
                         for o in items[:5]
                     ],
@@ -258,7 +268,7 @@ async def get_failure_modes(
             if "não encontrada" in c_lower or "nao encontrada" in c_lower:
                 causa_nao_encontrada += 1
                 has_deficit = True
-            if "não realizado" in c_lower or "nao realizado" in c_lower or "não realizada" in c_lower:
+            if "não realizado" in c_lower or "nao realizado" in c_lower or "não realizada" in c_lower or "nao realizada" in c_lower:
                 analise_nao_realizada += 1
                 has_deficit = True
 
@@ -305,6 +315,8 @@ async def get_jumps(
 ):
     filters = dict(request.query_params)
     filters["only_jump"] = True
+    if jump_status:
+        filters["jump_status"] = jump_status
 
     base_query = (
         select(Occurrence)
@@ -314,14 +326,15 @@ async def get_jumps(
         )
     )
     filtered = await apply_occurrence_filters(base_query, filters, db)
-
-    if jump_status and jump_status.upper() != "ALL":
-        filtered = filtered.where(Occurrence.jump_status == jump_status.upper())
-
-    filtered = filtered.order_by(Occurrence.abertura_timestamp.desc())
+    filtered = filtered.order_by(Occurrence.abertura_timestamp.desc().nulls_last())
 
     res = await db.execute(filtered)
     occurrences = res.scalars().all()
 
-    items = [build_summary_out(o) for o in occurrences]
+    pf_counts: Dict[str, int] = defaultdict(int)
+    for o in occurrences:
+        if o.posicao_funcional:
+            pf_counts[o.posicao_funcional] += 1
+
+    items = [build_summary_out(o, pf_counts=pf_counts) for o in occurrences]
     return JumpsOut(items=items, total=len(items))

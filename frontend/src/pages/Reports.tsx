@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react'
-import { reportsApi } from '@/api'
+import { occurrencesApi, reportsApi } from '@/api'
+import { filtersToReportJson } from '@/api/filters'
 import type {
   ExportFormat,
   GenerateRequest,
+  GroupingField,
   OccurrenceFilters,
   ReportField,
   ReportScope,
@@ -25,18 +27,23 @@ import {
 import {
   Check,
   Copy,
+  Database,
   Download,
+  FileCode2,
   FileSpreadsheet,
   FileText,
+  Globe,
   Loader2,
   MessageSquare,
   Plus,
+  Save,
   Send,
   Share2,
   Trash2,
 } from 'lucide-react'
 import { toast } from 'sonner'
-import { copyToClipboard } from '@/lib/utils'
+import { cn, copyToClipboard, downloadBlob } from '@/lib/utils'
+import { GROUPING_LABELS } from '@/lib/labels'
 
 export function Reports() {
   const [filters, setFilters] = useState<OccurrenceFilters>({})
@@ -47,10 +54,14 @@ export function Reports() {
   // Report Builder State
   const [headerTitle, setHeaderTitle] = useState('ATC Vision — Relatório de Confiabilidade')
   const [scope, setScope] = useState<ReportScope>('relevant_or_analyze')
-  const [groupingField, setGroupingField] = useState<string>('arvore_planta')
+  const [groupingField, setGroupingField] = useState<GroupingField>('arvore_planta')
   const [selectedFieldKeys, setSelectedFieldKeys] = useState<string[]>([])
   const [includeComments, setIncludeComments] = useState<boolean>(true)
   const [exportFormat, setExportFormat] = useState<ExportFormat>('pdf')
+
+  // Live match count preview
+  const [matchingCount, setMatchingCount] = useState<number | null>(null)
+  const [textPreviewFormat, setTextPreviewFormat] = useState<'whatsapp' | 'markdown'>('whatsapp')
 
   // Text preview modal for WhatsApp / Teams
   const [textPreviewOpen, setTextPreviewOpen] = useState(false)
@@ -81,13 +92,52 @@ export function Reports() {
     loadInitial()
   }, [])
 
+  // Live preview count matching active filters + scope
+  useEffect(() => {
+    const controller = new AbortController()
+    const scoped: OccurrenceFilters = { ...filters }
+    if (scope === 'relevant') scoped.only_relevant = true
+    else if (scope === 'analyze') scoped.only_analyze = true
+    else if (scope === 'meeting') scoped.only_meeting = true
+
+    if (scope === 'relevant_or_analyze') {
+      // Backend applies OR; estimate count via total - or fetch both cleanly
+      Promise.all([
+        occurrencesApi.list({ ...filters, only_relevant: true }, 1, 0, controller.signal),
+        occurrencesApi.list({ ...filters, only_analyze: true }, 1, 0, controller.signal),
+        occurrencesApi.list({ ...filters, only_relevant: true, only_analyze: true }, 1, 0, controller.signal),
+      ])
+        .then(([rel, ana, both]) => {
+          if (!controller.signal.aborted) {
+            setMatchingCount(rel.total + ana.total - both.total)
+          }
+        })
+        .catch(() => {})
+    } else {
+      occurrencesApi
+        .list(scoped, 1, 0, controller.signal)
+        .then((res) => {
+          if (!controller.signal.aborted) setMatchingCount(res.total)
+        })
+        .catch(() => {})
+    }
+    return () => controller.abort()
+  }, [filters, scope])
+
+  const normalizeGrouping = (raw?: string): GroupingField => {
+    if (!raw || raw === 'nenhum' || raw === 'none') return 'none'
+    if (raw === 'tipo' || raw === 'tipo_ocorrencia') return 'tipo_ocorrencia'
+    if (raw in GROUPING_LABELS) return raw as GroupingField
+    return 'arvore_planta'
+  }
+
   const applyTemplate = (t: ReportTemplate) => {
     setSelectedTemplateId(t.id)
     setHeaderTitle(t.header_title)
     setSelectedFieldKeys(t.selected_fields)
-    setGroupingField(t.grouping_field || 'arvore_planta')
+    setGroupingField(normalizeGrouping(t.grouping_field))
     setIncludeComments(t.include_atc_comments)
-    setExportFormat((t.export_format_default as any) || 'pdf')
+    setExportFormat((t.export_format_default as ExportFormat) || 'pdf')
   }
 
   const toggleField = (key: string) => {
@@ -106,23 +156,17 @@ export function Reports() {
       include_atc_comments: includeComments,
       format: fmt,
       scope: scope,
-      filters: filters,
+      filters: filtersToReportJson(filters),
     }
 
     try {
       const res = await reportsApi.generate(req)
       if (res.kind === 'json') {
+        setTextPreviewFormat(fmt === 'markdown' ? 'markdown' : 'whatsapp')
         setGeneratedText(res.data.text)
         setTextPreviewOpen(true)
       } else {
-        const url = window.URL.createObjectURL(res.data.blob)
-        const a = document.createElement('a')
-        a.href = url
-        a.download = res.data.filename || `relatorio_atc_vision.${fmt}`
-        document.body.appendChild(a)
-        a.click()
-        window.URL.revokeObjectURL(url)
-        document.body.removeChild(a)
+        downloadBlob(res.data.blob, res.data.filename || `relatorio_atc_vision.${fmt}`)
         toast.success(`Relatório ${fmt.toUpperCase()} gerado com sucesso!`)
       }
     } catch (err: any) {
@@ -139,7 +183,7 @@ export function Reports() {
         name: newTemplateName.trim(),
         description: newTemplateDesc.trim(),
         selected_fields: selectedFieldKeys,
-        grouping_field: groupingField as any,
+        grouping_field: groupingField,
         include_atc_comments: includeComments,
         header_title: headerTitle,
         export_format_default: exportFormat,
@@ -152,6 +196,27 @@ export function Reports() {
       setNewTemplateDesc('')
     } catch {
       toast.error('Erro ao salvar template')
+    }
+  }
+
+  const handleUpdateTemplate = async () => {
+    if (!selectedTemplateId) return
+    const existing = templates.find((t) => t.id === selectedTemplateId)
+    if (!existing) return
+    try {
+      const updated = await reportsApi.updateTemplate(selectedTemplateId, {
+        name: existing.name,
+        description: existing.description,
+        selected_fields: selectedFieldKeys,
+        grouping_field: groupingField,
+        include_atc_comments: includeComments,
+        header_title: headerTitle,
+        export_format_default: exportFormat,
+      })
+      setTemplates((prev) => prev.map((t) => (t.id === updated.id ? updated : t)))
+      toast.success(`Template "${updated.name}" atualizado!`)
+    } catch {
+      toast.error('Erro ao atualizar template')
     }
   }
 
@@ -182,7 +247,7 @@ export function Reports() {
       <FilterSidebar filters={filters} onChange={setFilters} />
 
       <div className="flex-1 flex flex-col h-full overflow-hidden min-w-0">
-        <QuickbarPresets filters={filters} onChange={setFilters} />
+        <QuickbarPresets filters={filters} onChange={setFilters} totalCount={matchingCount ?? undefined} />
 
         <div className="flex-1 overflow-y-auto p-4 space-y-6 max-w-5xl mx-auto w-full">
         {/* Template Selector Bar */}
@@ -192,22 +257,37 @@ export function Reports() {
             <select
               value={selectedTemplateId}
               onChange={(e) => {
+                if (!e.target.value) {
+                  setSelectedTemplateId('')
+                  return
+                }
                 const t = templates.find((x) => x.id === e.target.value)
                 if (t) applyTemplate(t)
               }}
               className="h-8 rounded-md border bg-background px-2 text-xs font-medium"
             >
+              <option value="">Configuração Personalizada</option>
               {templates.map((t) => (
                 <option key={t.id} value={t.id}>
                   {t.name}
                 </option>
               ))}
             </select>
+            {matchingCount !== null && (
+              <Badge variant="outline" className="text-[11px] font-mono">
+                {matchingCount} ocorrência(s) no escopo
+              </Badge>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
+            {selectedTemplateId && (
+              <Button size="xs" variant="outline" onClick={handleUpdateTemplate}>
+                <Save className="size-3 mr-1" /> Atualizar Template
+              </Button>
+            )}
             <Button size="xs" variant="outline" onClick={() => setSaveTemplateOpen(true)}>
-              <Plus className="size-3 mr-1" /> Salvar Configuração como Template
+              <Plus className="size-3 mr-1" /> Salvar Novo Template
             </Button>
             {selectedTemplateId && (
               <Button
@@ -263,15 +343,16 @@ export function Reports() {
               <label className="text-xs font-semibold">Agrupamento de Linhas</label>
               <select
                 value={groupingField}
-                onChange={(e) => setGroupingField(e.target.value)}
+                onChange={(e) => setGroupingField(e.target.value as GroupingField)}
                 className="w-full h-8 rounded-md border bg-background px-2 text-xs font-medium"
               >
                 <option value="arvore_planta">Árvore de Planta / Linha</option>
                 <option value="posicao_funcional">Posição Funcional</option>
-                <option value="tipo">Tipo de Ocorrência</option>
+                <option value="tipo_ocorrencia">Tipo de Ocorrência</option>
                 <option value="status_atc">Status ATC</option>
+                <option value="especialidade">Especialidade</option>
                 <option value="turno">Turno</option>
-                <option value="nenhum">Sem Agrupamento</option>
+                <option value="none">Sem Agrupamento</option>
               </select>
             </div>
 
@@ -293,7 +374,7 @@ export function Reports() {
             <div>
               <h3 className="text-xs font-semibold">Colunas e Campos Incluídos no Relatório</h3>
               <p className="text-[11px] text-muted-foreground">
-                Selecione os dados técnicos essenciais para a sua apresentação
+                Selecione os dados técnicos exibidos em PDF, Excel, CSV, HTML, JSON, WhatsApp e Markdown
               </p>
             </div>
 
@@ -323,43 +404,101 @@ export function Reports() {
 
         {/* 1-Click Export Actions */}
         <Card className="shadow-2xs p-4 bg-muted/20 border-dashed">
-          <h3 className="text-xs font-semibold mb-3">Exportação Instantânea (1 Clique)</h3>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="text-xs font-semibold">Exportação Instantânea (1 Clique)</h3>
+            {matchingCount !== null && (
+              <span className="text-[11px] text-muted-foreground">
+                Exportando <strong className="text-foreground font-mono">{matchingCount}</strong> ocorrência(s)
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
             <Button
-              className="h-10 text-xs font-semibold bg-red-700 hover:bg-red-800 text-white"
+              className={cn(
+                'h-10 text-xs font-semibold bg-red-700 hover:bg-red-800 text-white',
+                exportFormat === 'pdf' && 'ring-2 ring-primary ring-offset-1'
+              )}
               onClick={() => handleGenerate('pdf')}
               disabled={generating}
             >
               {generating ? <Loader2 className="size-4 animate-spin mr-1" /> : <FileText className="size-4 mr-1" />}
-              PDF Executivo
+              PDF
             </Button>
 
             <Button
-              className="h-10 text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white"
+              className={cn(
+                'h-10 text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white',
+                exportFormat === 'xlsx' && 'ring-2 ring-primary ring-offset-1'
+              )}
               onClick={() => handleGenerate('xlsx')}
               disabled={generating}
             >
               {generating ? <Loader2 className="size-4 animate-spin mr-1" /> : <FileSpreadsheet className="size-4 mr-1" />}
-              Planilha Excel (.xlsx)
-            </Button>
-
-            <Button
-              className="h-10 text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white"
-              onClick={() => handleGenerate('whatsapp')}
-              disabled={generating}
-            >
-              <MessageSquare className="size-4 mr-1" />
-              WhatsApp / Teams
+              Excel (.xlsx)
             </Button>
 
             <Button
               variant="outline"
-              className="h-10 text-xs font-semibold"
+              className={cn(
+                'h-10 text-xs font-semibold',
+                exportFormat === 'csv' && 'ring-2 ring-primary ring-offset-1'
+              )}
               onClick={() => handleGenerate('csv')}
               disabled={generating}
             >
               <Download className="size-4 mr-1" />
-              Arquivo CSV
+              CSV
+            </Button>
+
+            <Button
+              variant="outline"
+              className={cn(
+                'h-10 text-xs font-semibold',
+                exportFormat === 'html' && 'ring-2 ring-primary ring-offset-1'
+              )}
+              onClick={() => handleGenerate('html')}
+              disabled={generating}
+            >
+              <Globe className="size-4 mr-1" />
+              HTML
+            </Button>
+
+            <Button
+              variant="outline"
+              className={cn(
+                'h-10 text-xs font-semibold',
+                exportFormat === 'json' && 'ring-2 ring-primary ring-offset-1'
+              )}
+              onClick={() => handleGenerate('json')}
+              disabled={generating}
+            >
+              <Database className="size-4 mr-1" />
+              JSON
+            </Button>
+
+            <Button
+              className={cn(
+                'h-10 text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white',
+                exportFormat === 'whatsapp' && 'ring-2 ring-primary ring-offset-1'
+              )}
+              onClick={() => handleGenerate('whatsapp')}
+              disabled={generating}
+            >
+              <MessageSquare className="size-4 mr-1" />
+              WhatsApp
+            </Button>
+
+            <Button
+              variant="outline"
+              className={cn(
+                'h-10 text-xs font-semibold',
+                exportFormat === 'markdown' && 'ring-2 ring-primary ring-offset-1'
+              )}
+              onClick={() => handleGenerate('markdown')}
+              disabled={generating}
+            >
+              <FileCode2 className="size-4 mr-1" />
+              Markdown
             </Button>
           </div>
         </Card>
@@ -371,7 +510,9 @@ export function Reports() {
           <DialogHeader>
             <DialogTitle className="text-sm font-semibold flex items-center gap-2">
               <MessageSquare className="size-4 text-emerald-600" />
-              Resumo Formatado para WhatsApp e Microsoft Teams
+              {textPreviewFormat === 'markdown'
+                ? 'Resumo Formatado em Markdown'
+                : 'Resumo Formatado para WhatsApp e Microsoft Teams'}
             </DialogTitle>
             <DialogDescription className="text-xs">
               Texto enxuto pronto para envio à equipe e gerência com destaques e parecer do ATC.

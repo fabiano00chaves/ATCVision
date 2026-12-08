@@ -49,7 +49,7 @@ class GenerateReportRequest(BaseModel):
     grouping_field: Optional[str] = None
     include_atc_comments: Optional[bool] = None
     header_title: Optional[str] = None
-    format: str = "pdf"  # pdf | xlsx | csv | whatsapp | markdown
+    format: str = "pdf"  # pdf | xlsx | csv | html | json | whatsapp | markdown
     scope: str = "all"  # relevant_or_analyze | relevant | analyze | meeting | all
     filters: Dict[str, Any] = {}
     occurrence_ids: Optional[List[str]] = None

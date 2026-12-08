@@ -54,13 +54,20 @@ export function countActiveFilters(f: OccurrenceFilters): number {
     (f.specialties?.length || 0) +
     (f.turnos?.length || 0) +
     (f.planning_groups?.length || 0) +
+    (f.tipos?.length || 0) +
+    (f.status_atc?.length || 0) +
+    (f.prioridade_atc?.length || 0) +
+    (f.document_ids?.length || 0) +
     (f.only_pane ? 1 : 0) +
     (f.only_jump ? 1 : 0) +
     (f.only_relevant ? 1 : 0) +
     (f.only_analyze ? 1 : 0) +
     (f.only_meeting ? 1 : 0) +
     (f.start || f.end ? 1 : 0) +
-    (f.q?.trim() ? 1 : 0)
+    (f.q?.trim() ? 1 : 0) +
+    (f.nota?.trim() ? 1 : 0) +
+    (f.ordem?.trim() ? 1 : 0) +
+    (f.fl_desc?.trim() ? 1 : 0)
   )
 }
 

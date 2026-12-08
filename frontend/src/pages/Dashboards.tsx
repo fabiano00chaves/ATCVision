@@ -1,12 +1,13 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router'
 import {
   Bar,
   BarChart,
   CartesianGrid,
   Cell,
+  ComposedChart,
   Legend,
   Line,
-  LineChart,
   Pie,
   PieChart,
   ResponsiveContainer,
@@ -43,10 +44,11 @@ import {
   Zap,
 } from 'lucide-react'
 import { toast } from 'sonner'
-
-const COLORS = ['#3b82f6', '#f97316', '#10b981', '#8b5cf6', '#eab308', '#ef4444', '#06b6d4']
+import { fmtDayLabel, fmtNaiveDate, fmtNaiveShort } from '@/lib/datetime'
+import { ESPECIALIDADE_COLORS, ESPECIALIDADE_LABELS, TIPO_COLORS } from '@/lib/labels'
 
 export function Dashboards() {
+  const navigate = useNavigate()
   const [filters, setFilters] = useState<OccurrenceFilters>(() => {
     const bounds = getPeriodBounds('30d')
     return { start: bounds.start, end: bounds.end }
@@ -58,29 +60,40 @@ export function Dashboards() {
   const [jumpsData, setJumpsData] = useState<Paginated<OccurrenceSummary> | null>(null)
   const [jumpFilter, setJumpFilter] = useState<'ALL' | 'PENDENTE' | 'RETIRADO'>('PENDENTE')
   const [loading, setLoading] = useState(true)
+  const abortRef = useRef<AbortController | null>(null)
 
   const loadData = async () => {
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
     setLoading(true)
     try {
       const [kRes, baRes, fmRes, jRes] = await Promise.all([
-        dashboardsApi.kpis(filters),
-        dashboardsApi.badActors(filters, badActorDays, 2),
-        dashboardsApi.failureModes(filters),
-        dashboardsApi.jumps(filters, jumpFilter),
+        dashboardsApi.kpis(filters, controller.signal),
+        dashboardsApi.badActors(filters, badActorDays, 2, controller.signal),
+        dashboardsApi.failureModes(filters, controller.signal),
+        dashboardsApi.jumps(filters, jumpFilter, controller.signal),
       ])
+      if (controller.signal.aborted) return
       setKpis(kRes)
       setBadActors(baRes.items)
       setFailureModes(fmRes)
       setJumpsData(jRes)
-    } catch {
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return
       toast.error('Erro ao carregar dados de confiabilidade')
     } finally {
-      setLoading(false)
+      if (abortRef.current === controller) {
+        setLoading(false)
+      }
     }
   }
 
   useEffect(() => {
     loadData()
+    return () => {
+      abortRef.current?.abort()
+    }
   }, [filters, badActorDays, jumpFilter])
 
   const handleToggleJumpStatus = async (item: OccurrenceSummary) => {
@@ -166,7 +179,7 @@ export function Dashboards() {
             </CardHeader>
             <CardContent className="p-3 pt-0">
               <p className="text-xl font-bold font-mono text-foreground">
-                {kpis?.mttr_min ? `${Math.round(kpis.mttr_min)} min` : '-'}
+                {kpis?.mttr_min != null ? `${Math.round(kpis.mttr_min)} min` : '-'}
               </p>
               <p className="text-[10px] text-muted-foreground mt-1">Tempo Médio para Reparo</p>
             </CardContent>
@@ -198,17 +211,19 @@ export function Dashboards() {
             </CardHeader>
             <CardContent className="p-4 pt-0 h-64">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={kpis?.by_day || []} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                <ComposedChart data={kpis?.by_day || []} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                  <XAxis dataKey="date" tick={{ fontSize: 10 }} />
-                  <YAxis tick={{ fontSize: 10 }} />
-                  <RechartsTooltip />
+                  <XAxis dataKey="date" tick={{ fontSize: 10 }} tickFormatter={fmtDayLabel} />
+                  <YAxis yAxisId="left" tick={{ fontSize: 10 }} />
+                  <YAxis yAxisId="pane" orientation="right" tick={{ fontSize: 10 }} width={38} />
+                  <RechartsTooltip labelFormatter={(v) => fmtNaiveDate(String(v))} />
                   <Legend wrapperStyle={{ fontSize: 10 }} />
-                  <Bar dataKey="CORRETIVA" name="Corretivas" fill="#ef4444" stackId="a" />
-                  <Bar dataKey="NOTIFICACAO_GERAL" name="Notif. Geral" fill="#3b82f6" stackId="a" />
-                  <Bar dataKey="PREVENTIVA_CONDICAO" name="Prev. Condicional" fill="#10b981" stackId="a" />
-                  <Bar dataKey="PREVENTIVA_TEMPO" name="Prev. Sistemática" fill="#8b5cf6" stackId="a" />
-                </BarChart>
+                  <Bar yAxisId="left" dataKey="CORRETIVA" name="Corretivas" fill={TIPO_COLORS.CORRETIVA} stackId="a" />
+                  <Bar yAxisId="left" dataKey="NOTIFICACAO_GERAL" name="Notif. Geral" fill={TIPO_COLORS.NOTIFICACAO_GERAL} stackId="a" />
+                  <Bar yAxisId="left" dataKey="PREVENTIVA_CONDICAO" name="Prev. Condicional" fill={TIPO_COLORS.PREVENTIVA_CONDICAO} stackId="a" />
+                  <Bar yAxisId="left" dataKey="PREVENTIVA_TEMPO" name="Prev. Sistemática" fill={TIPO_COLORS.PREVENTIVA_TEMPO} stackId="a" />
+                  <Line yAxisId="pane" type="monotone" dataKey="pane_min" name="Pane (min)" stroke="#f97316" strokeWidth={2} dot={{ r: 2 }} />
+                </ComposedChart>
               </ResponsiveContainer>
             </CardContent>
           </Card>
@@ -217,19 +232,98 @@ export function Dashboards() {
           <Card className="shadow-2xs">
             <CardHeader className="p-4 pb-2">
               <CardTitle className="text-xs font-semibold flex items-center gap-1.5">
-                <Layers className="size-3.5 text-primary" /> Ocorrências por Linha / Árvore de Planta
+                <Layers className="size-3.5 text-primary" /> Ocorrências &amp; Pane por Linha / Árvore de Planta
               </CardTitle>
             </CardHeader>
             <CardContent className="p-4 pt-0 h-64">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={kpis?.by_arvore || []} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                <ComposedChart data={kpis?.by_arvore || []} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
                   <XAxis dataKey="arvore" tick={{ fontSize: 10 }} />
-                  <YAxis tick={{ fontSize: 10 }} />
+                  <YAxis yAxisId="left" tick={{ fontSize: 10 }} />
+                  <YAxis yAxisId="pane" orientation="right" tick={{ fontSize: 10 }} width={38} />
                   <RechartsTooltip />
-                  <Bar dataKey="count" name="Qtd Ocorrências" fill="#f59e0b" radius={[4, 4, 0, 0]} />
-                </BarChart>
+                  <Legend wrapperStyle={{ fontSize: 10 }} />
+                  <Bar yAxisId="left" dataKey="count" name="Qtd Ocorrências" fill="#f59e0b" radius={[4, 4, 0, 0]} />
+                  <Line yAxisId="pane" type="monotone" dataKey="pane_min" name="Pane (min)" stroke="#ef4444" strokeWidth={2} dot={{ r: 3 }} />
+                </ComposedChart>
               </ResponsiveContainer>
+            </CardContent>
+          </Card>
+        </div>
+
+        {/* Especialidade & MTTR Breakdown */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <Card className="shadow-2xs">
+            <CardHeader className="p-4 pb-2">
+              <CardTitle className="text-xs font-semibold flex items-center gap-1.5">
+                <Zap className="size-3.5 text-amber-500" /> Distribuição por Especialidade
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="p-4 pt-0 h-56 flex items-center gap-4">
+              <div className="flex-1 h-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={(kpis?.by_especialidade || []).map((item) => ({
+                        name: ESPECIALIDADE_LABELS[item.especialidade] || item.especialidade,
+                        value: item.count,
+                        color: ESPECIALIDADE_COLORS[item.especialidade] || '#94a3b8',
+                      }))}
+                      dataKey="value"
+                      nameKey="name"
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={42}
+                      outerRadius={72}
+                      paddingAngle={2}
+                    >
+                      {(kpis?.by_especialidade || []).map((item, i) => (
+                        <Cell key={i} fill={ESPECIALIDADE_COLORS[item.especialidade] || '#94a3b8'} />
+                      ))}
+                    </Pie>
+                    <RechartsTooltip />
+                    <Legend wrapperStyle={{ fontSize: 10 }} />
+                  </PieChart>
+                </ResponsiveContainer>
+              </div>
+              <div className="w-44 space-y-1.5 text-[11px] shrink-0">
+                <p className="font-semibold text-muted-foreground text-[10px] uppercase">Por Turno</p>
+                {(kpis?.by_turno || []).map((t) => (
+                  <div key={t.turno} className="flex justify-between border-b border-border/30 pb-0.5">
+                    <span className="text-muted-foreground">{t.turno}</span>
+                    <span className="font-mono font-bold text-foreground">{t.count}</span>
+                  </div>
+                ))}
+                {(!kpis?.by_turno || kpis.by_turno.length === 0) && (
+                  <p className="text-muted-foreground italic text-[10px]">Sem dados de turno</p>
+                )}
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card className="shadow-2xs">
+            <CardHeader className="p-4 pb-2">
+              <CardTitle className="text-xs font-semibold flex items-center gap-1.5">
+                <Clock className="size-3.5 text-sky-500" /> MTTR por Linha / Árvore de Planta (min)
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="p-4 pt-0 h-56">
+              {kpis?.mttr_by_arvore && kpis.mttr_by_arvore.length > 0 ? (
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={kpis.mttr_by_arvore} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
+                    <XAxis dataKey="arvore" tick={{ fontSize: 10 }} />
+                    <YAxis tick={{ fontSize: 10 }} />
+                    <RechartsTooltip />
+                    <Bar dataKey="mttr_min" name="MTTR (min)" fill="#38bdf8" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              ) : (
+                <div className="h-full flex items-center justify-center text-[11px] text-muted-foreground italic">
+                  Nenhuma pane com duração registrada para cálculo de MTTR neste filtro.
+                </div>
+              )}
             </CardContent>
           </Card>
         </div>
@@ -264,6 +358,7 @@ export function Dashboards() {
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="border-b text-muted-foreground text-[11px]">
+                    <th className="py-2">Data</th>
                     <th className="py-2">Posição Funcional</th>
                     <th className="py-2">Título / Ordem</th>
                     <th className="py-2">Detalhes do Jump</th>
@@ -274,12 +369,27 @@ export function Dashboards() {
                 <tbody>
                   {jumpsData?.items.map((j) => (
                     <tr key={j.id} className="border-b border-border/40 hover:bg-muted/20">
-                      <td className="py-2 font-mono font-bold text-primary">{j.posicao_funcional || '-'}</td>
-                      <td className="py-2">
-                        <p className="font-semibold">{j.titulo}</p>
+                      <td className="py-2 font-mono text-[10px] text-muted-foreground whitespace-nowrap pr-2">
+                        {j.abertura_timestamp ? fmtNaiveShort(j.abertura_timestamp) : fmtNaiveDate(j.data_abertura)}
+                      </td>
+                      <td className="py-2 font-mono font-bold text-primary pr-2">
+                        <div>{j.posicao_funcional || '-'}</div>
+                        {j.arvore_planta && (
+                          <span className="text-[10px] font-normal text-muted-foreground">{j.arvore_planta}</span>
+                        )}
+                      </td>
+                      <td className="py-2 pr-2">
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/ocorrencias/${j.id}`)}
+                          className="font-semibold text-left hover:text-primary hover:underline cursor-pointer"
+                          title="Abrir ocorrência no Explorador SAP"
+                        >
+                          {j.titulo}
+                        </button>
                         <p className="text-[10px] text-muted-foreground">Ord: {j.numero_ordem || '-'}</p>
                       </td>
-                      <td className="py-2 text-foreground max-w-xs">{j.detalhe_jump_tarefas || '-'}</td>
+                      <td className="py-2 text-foreground max-w-xs pr-2">{j.detalhe_jump_tarefas || '-'}</td>
                       <td className="py-2">
                         <Badge variant={j.jump_status === 'RETIRADO' ? 'secondary' : 'jump'}>
                           {j.jump_status || 'PENDENTE'}
@@ -299,7 +409,7 @@ export function Dashboards() {
                   ))}
                   {jumpsData?.items.length === 0 && (
                     <tr>
-                      <td colSpan={5} className="py-4 text-center text-muted-foreground text-[11px] italic">
+                      <td colSpan={6} className="py-4 text-center text-muted-foreground text-[11px] italic">
                         Nenhum jump ou force registrado com este status.
                       </td>
                     </tr>
@@ -318,15 +428,18 @@ export function Dashboards() {
                 <ShieldAlert className="size-4 shrink-0" /> Análise de "Bad Actors" (Ativos Críticos e Reincidência)
               </CardTitle>
               <CardDescription className="text-[11px]">
-                Posições funcionais com 2 ou mais falhas recorrentes no período selecionado
+                {filters.start || filters.end
+                  ? 'Posições funcionais com 2 ou mais falhas recorrentes no período selecionado'
+                  : `Posições funcionais com 2 ou mais falhas recorrentes nos últimos ${badActorDays} dias`}
               </CardDescription>
             </div>
-            <div className="flex gap-1 shrink-0">
+            <div className="flex gap-1 shrink-0" title={filters.start || filters.end ? 'Usando intervalo de datas do filtro global (selecione "Tudo" para janela rápida)' : undefined}>
               {[7, 15, 30].map((d) => (
                 <Button
                   key={d}
                   size="xs"
-                  variant={badActorDays === d ? 'default' : 'outline'}
+                  variant={!filters.start && !filters.end && badActorDays === d ? 'default' : 'outline'}
+                  disabled={Boolean(filters.start || filters.end)}
                   onClick={() => setBadActorDays(d)}
                   className="h-6 text-[10px]"
                 >
@@ -356,11 +469,22 @@ export function Dashboards() {
                     <p className="text-[11px] text-muted-foreground">{ba.descricao}</p>
                   )}
                   <div className="pt-1 border-t border-border/30 flex flex-wrap gap-2 text-[10px] text-muted-foreground">
-                    {ba.occurrences.map((occ) => (
-                      <span key={occ.id} className="bg-muted px-1.5 py-0.5 rounded">
-                        • {occ.titulo.slice(0, 35)}...
-                      </span>
-                    ))}
+                    {ba.occurrences.map((occ) => {
+                      const title = occ.titulo.length > 42 ? `${occ.titulo.slice(0, 42)}...` : occ.titulo
+                      return (
+                        <button
+                          key={occ.id}
+                          type="button"
+                          onClick={() => navigate(`/ocorrencias/${occ.id}`)}
+                          className="bg-muted hover:bg-primary/15 hover:text-foreground px-1.5 py-0.5 rounded transition-colors cursor-pointer text-left"
+                          title={`Abrir ocorrência: ${occ.titulo}`}
+                        >
+                          • {occ.abertura_timestamp ? `${fmtNaiveShort(occ.abertura_timestamp)} ` : ''}
+                          {title}
+                          {occ.teve_pane && <span className="text-red-500 font-bold ml-1">[PANE]</span>}
+                        </button>
+                      )
+                    })}
                   </div>
                 </div>
               ))}
@@ -399,6 +523,13 @@ export function Dashboards() {
                         <td className="py-1.5 text-right font-bold text-primary">{m.count}</td>
                       </tr>
                     ))}
+                    {(!failureModes?.matrix || failureModes.matrix.length === 0) && (
+                      <tr>
+                        <td colSpan={3} className="py-4 text-center text-muted-foreground text-[11px] italic">
+                          Nenhum par Defeito × Causa registrado neste período.
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -418,7 +549,7 @@ export function Dashboards() {
                   {failureModes?.quality.pct_baixa_qualidade ?? 0}%
                 </p>
                 <p className="text-[10px] text-amber-700 dark:text-amber-400 font-medium">
-                  Taxa de notas sem causa raiz ou com diagnóstico incompleto
+                  Taxa de notas sem causa raiz ou com diagnóstico incompleto ({failureModes?.quality.total ?? 0} analisadas)
                 </p>
               </div>
 
@@ -434,6 +565,10 @@ export function Dashboards() {
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Notas sem campo Causa preenchido:</span>
                   <span className="font-bold">{failureModes?.quality.sem_causa || 0}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Notas sem campo Defeito preenchido:</span>
+                  <span className="font-bold">{failureModes?.quality.sem_defeito || 0}</span>
                 </div>
               </div>
             </CardContent>

@@ -167,12 +167,28 @@ No seu painel do Nginx Proxy Manager (que recebe o tráfego do Cloudflare Tunnel
 
 ## 6. Comandos de Manutenção e Atualização
 
-### Atualizar o Sistema em Produção:
+### Atualização Rápida em Produção (Recomendado — Preserva `.env`, Banco e Volumes):
 ```bash
 cd /opt/atc-vision
-git pull
+sudo bash update.sh
+```
+Opções disponíveis em `update.sh`:
+* `--no-cache`: força rebuild completo das imagens Docker sem cache.
+* `--force-reset`: descarta alterações locais rastreadas e alinha com `origin/<branch>`.
+* `--branch <nome>`: atualiza uma branch específica (padrão: branch atual ou `main`).
+
+Alternativamente, o instalador também aceita atualização não interativa:
+```bash
+cd /opt/atc-vision
+sudo bash install.sh --update
+```
+
+### Atualização Manual Equivalente:
+```bash
+cd /opt/atc-vision
+git pull --ff-only
 sudo docker compose build
-sudo docker compose up -d
+sudo docker compose up -d --remove-orphans
 sudo docker compose exec -T backend alembic upgrade head
 ```
 

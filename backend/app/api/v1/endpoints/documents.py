@@ -26,7 +26,7 @@ from app.schemas.document import (
     UploadResult,
     UploadResultItem,
 )
-from app.services.occurrence_service import ingest_pdf_file
+from app.services.occurrence_service import get_plant_tz, ingest_pdf_file, parse_filter_datetime
 from app.services.webhook_service import trigger_webhooks
 
 router = APIRouter()
@@ -310,18 +310,17 @@ async def preview_document_cleanup(
         query = query.where(PdfDocument.id.in_(req.document_ids))
         has_scope = True
     elif req.before_date:
-        try:
-            b_dt = datetime.fromisoformat(req.before_date)
+        b_naive = parse_filter_datetime(req.before_date, is_end=True)
+        if b_naive is not None:
+            b_aware = b_naive.replace(tzinfo=get_plant_tz()).astimezone(timezone.utc)
             query = query.where(
                 or_(
-                    PdfDocument.report_period_start <= b_dt,
-                    PdfDocument.emitted_at <= b_dt,
-                    PdfDocument.created_at <= b_dt,
+                    PdfDocument.report_period_start <= b_naive,
+                    PdfDocument.emitted_at <= b_naive,
+                    PdfDocument.created_at <= b_aware,
                 )
             )
             has_scope = True
-        except ValueError:
-            pass
     elif req.older_than_days and req.older_than_days > 0:
         cutoff = datetime.now(timezone.utc) - timedelta(days=req.older_than_days)
         query = query.where(PdfDocument.created_at <= cutoff)
@@ -408,18 +407,17 @@ async def execute_document_cleanup(
         query = query.where(PdfDocument.id.in_(req.document_ids))
         has_scope = True
     elif req.before_date:
-        try:
-            b_dt = datetime.fromisoformat(req.before_date)
+        b_naive = parse_filter_datetime(req.before_date, is_end=True)
+        if b_naive is not None:
+            b_aware = b_naive.replace(tzinfo=get_plant_tz()).astimezone(timezone.utc)
             query = query.where(
                 or_(
-                    PdfDocument.report_period_start <= b_dt,
-                    PdfDocument.emitted_at <= b_dt,
-                    PdfDocument.created_at <= b_dt,
+                    PdfDocument.report_period_start <= b_naive,
+                    PdfDocument.emitted_at <= b_naive,
+                    PdfDocument.created_at <= b_aware,
                 )
             )
             has_scope = True
-        except ValueError:
-            pass
     elif req.older_than_days and req.older_than_days > 0:
         cutoff = datetime.now(timezone.utc) - timedelta(days=req.older_than_days)
         query = query.where(PdfDocument.created_at <= cutoff)

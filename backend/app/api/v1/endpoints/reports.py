@@ -20,11 +20,14 @@ from app.schemas.report import (
 from app.services.occurrence_service import (
     apply_occurrence_filters,
     apply_occurrence_sorting,
+    get_system_settings,
 )
 from app.services.report_generator import (
     FIELD_DEFINITIONS,
     generate_csv_report,
     generate_excel_report,
+    generate_html_report,
+    generate_json_report,
     generate_pdf_report,
     generate_whatsapp_teams_report,
 )
@@ -175,6 +178,9 @@ async def generate_report(
     res = await db.execute(query)
     occurrences = res.scalars().all()
 
+    sys_settings = await get_system_settings(db)
+    tz_name = sys_settings.get("timezone")
+
     filename_prefix = "relatorio_atc_vision"
 
     if export_format == "pdf":
@@ -184,6 +190,7 @@ async def generate_report(
             header_title=header_title,
             include_atc_comments=include_comments,
             grouping_field=grouping,
+            tz_name=tz_name,
         )
         return Response(
             content=pdf_bytes,
@@ -198,6 +205,7 @@ async def generate_report(
             header_title=header_title,
             include_atc_comments=include_comments,
             grouping_field=grouping,
+            tz_name=tz_name,
         )
         return Response(
             content=xlsx_bytes,
@@ -211,24 +219,62 @@ async def generate_report(
             selected_fields=selected_fields,
             include_atc_comments=include_comments,
             grouping_field=grouping,
+            include_bom=True,
         )
         return Response(
-            content=csv_text.encode("utf-8-sig"),
+            content=csv_text.encode("utf-8"),
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="{filename_prefix}.csv"'},
         )
 
+    elif export_format == "html":
+        html_text = generate_html_report(
+            occurrences=occurrences,
+            selected_fields=selected_fields,
+            header_title=header_title,
+            include_atc_comments=include_comments,
+            grouping_field=grouping,
+            tz_name=tz_name,
+        )
+        return Response(
+            content=html_text.encode("utf-8"),
+            media_type="text/html; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename_prefix}.html"'},
+        )
+
+    elif export_format == "json":
+        json_text = generate_json_report(
+            occurrences=occurrences,
+            selected_fields=selected_fields,
+            header_title=header_title,
+            include_atc_comments=include_comments,
+            grouping_field=grouping,
+            tz_name=tz_name,
+        )
+        return Response(
+            content=json_text.encode("utf-8"),
+            media_type="application/json; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename_prefix}.json"'},
+        )
+
     elif export_format in ("whatsapp", "markdown"):
+        explicit_fields = selected_fields if (req.selected_fields or req.template_id) else None
         text = generate_whatsapp_teams_report(
             occurrences=occurrences,
             header_title=header_title,
             include_atc_comments=include_comments,
             grouping_field=grouping,
+            selected_fields=explicit_fields,
+            is_markdown=(export_format == "markdown"),
+            tz_name=tz_name,
         )
         return TextReportResponse(text=text, count=len(occurrences))
 
     else:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Formato de exportação '{export_format}' não suportado. Utilize pdf, xlsx, csv, whatsapp ou markdown.",
+            detail=(
+                f"Formato de exportação '{export_format}' não suportado. "
+                "Utilize pdf, xlsx, csv, html, json, whatsapp ou markdown."
+            ),
         )

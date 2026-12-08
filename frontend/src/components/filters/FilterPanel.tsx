@@ -32,8 +32,9 @@ import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { FunctionalLocationInput } from './FunctionalLocationInput'
 import { PREFERRED_PRESET_KEY } from '@/lib/presets'
+import { ARVORES } from '@/lib/labels'
 
-export const ARVORES = ['BOF1', 'SLM1', 'CCS1', 'CCS2', 'CCS3', 'PCC1', 'COM0'] as const
+export { ARVORES }
 export const TURNOS = ['Turno A', 'Turno B', 'Turno C', 'Turno D'] as const
 
 export type FilterSectionId = 'period' | 'flags' | 'pf' | 'arvores' | 'specialty' | 'turno'

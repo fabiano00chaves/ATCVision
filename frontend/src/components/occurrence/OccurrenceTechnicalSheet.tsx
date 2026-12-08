@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { occurrencesApi } from '@/api'
 import type { FieldKey, Mapping, OccurrenceDetail, PrioridadeATC, StatusATC } from '@/api/types'
 import { Button } from '@/components/ui/button'
@@ -20,10 +20,12 @@ import {
   FileText,
   Layers,
   ListOrdered,
+  Loader2,
   MessageSquare,
   OctagonAlert,
   PanelRightClose,
   PanelRightOpen,
+  Pencil,
   Presentation,
   Search,
   Send,
@@ -31,11 +33,12 @@ import {
   Trash2,
   Users,
   Wrench,
+  X,
   Zap,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn, copyToClipboard } from '@/lib/utils'
-import { fmtNaiveDate, fmtNaiveDateTime, fmtTime, parseNaive } from '@/lib/datetime'
+import { fmtNaiveDate, fmtNaiveDateTime, fmtNaiveShort, fmtSystemDateTime, fmtTime, parseNaive } from '@/lib/datetime'
 import {
   useTechnicalSheetConfig,
   type TechnicalSheetSectionKey,
@@ -61,6 +64,7 @@ interface OccurrenceTechnicalSheetProps {
   isMobileModal?: boolean
   onCloseMobile?: () => void
   onViewPdfMobile?: () => void
+  isRefreshing?: boolean
 }
 
 interface SectionCardShellProps {
@@ -192,11 +196,23 @@ export function OccurrenceTechnicalSheet({
   pdfCollapsed = false,
   onTogglePdfCollapse,
   isMobileModal = false,
+  isRefreshing = false,
 }: OccurrenceTechnicalSheetProps) {
   const [commentText, setCommentText] = useState('')
   const [isActionItem, setIsActionItem] = useState(false)
   const [submittingComment, setSubmittingComment] = useState(false)
+  const [editingCommentId, setEditingCommentId] = useState<string | null>(null)
+  const [editingCommentText, setEditingCommentText] = useState('')
+  const [editingCommentAction, setEditingCommentAction] = useState(false)
   const [copiedItem, setCopiedItem] = useState<string | null>(null)
+  const scrollBodyRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    setCommentText('')
+    setIsActionItem(false)
+    setEditingCommentId(null)
+    scrollBodyRef.current?.scrollTo({ top: 0 })
+  }, [o.id])
 
   const {
     config,
@@ -327,6 +343,22 @@ export function OccurrenceTechnicalSheet({
     }
   }
 
+  const handleSaveEditedComment = async (commentId: string) => {
+    if (!editingCommentText.trim()) return
+    try {
+      await occurrencesApi.updateComment(commentId, {
+        comment_text: editingCommentText.trim(),
+        is_action_item: editingCommentAction,
+      })
+      setEditingCommentId(null)
+      const fresh = await occurrencesApi.get(o.id)
+      onOccurrenceUpdated(fresh)
+      toast.success('Parecer atualizado')
+    } catch {
+      toast.error('Erro ao atualizar parecer')
+    }
+  }
+
   // Format Opening & Confirmation display strings concisely without UTC timezone shifts
   const aberturaFormatted = formatFullOpeningDate(
     o.data_abertura,
@@ -430,6 +462,62 @@ export function OccurrenceTechnicalSheet({
                   Objeto Técnico: <span className="text-foreground">{o.descricao_curta_objeto}</span>
                 </p>
               )}
+              {(o.equipamento_codigo || o.equipamento_descricao) && (
+                <div
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onHighlightField?.('equipamento')
+                  }}
+                  className="text-[11px] text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                  title="Clique para destacar Equipamento no PDF"
+                >
+                  Equipamento:{' '}
+                  <span className="font-mono font-semibold text-foreground">
+                    {o.equipamento_codigo || '-'}
+                  </span>
+                  {o.equipamento_descricao && (
+                    <span className="text-foreground"> — {o.equipamento_descricao}</span>
+                  )}
+                </div>
+              )}
+              {o.observacoes_objeto && (
+                <p className="text-[11px] text-muted-foreground">
+                  Observações do Objeto:{' '}
+                  <span className="text-foreground">{o.observacoes_objeto}</span>
+                </p>
+              )}
+              {o.objetos && o.objetos.length > 0 && (
+                <div
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onHighlightField?.('objetos')
+                  }}
+                  className="pt-1.5 border-t border-border/40 space-y-1 cursor-pointer"
+                  title="Clique para destacar Lista de Objetos no PDF"
+                >
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block">
+                    Objetos Relacionados ({o.objetos.length}):
+                  </span>
+                  <div className="space-y-1">
+                    {o.objetos.map((obj, oi) => (
+                      <div key={oi} className="text-[11px] bg-muted/30 px-2 py-1 rounded border border-border/30 flex flex-wrap items-center gap-x-2">
+                        {obj.posicao_funcional && (
+                          <span className="font-mono font-semibold text-primary">{obj.posicao_funcional}</span>
+                        )}
+                        {obj.equipamento && (
+                          <span className="font-mono text-muted-foreground">Eq: {obj.equipamento}</span>
+                        )}
+                        {(obj.descricao || obj.description) && (
+                          <span className="text-foreground">{obj.descricao || obj.description}</span>
+                        )}
+                        {obj.ordem && (
+                          <span className="font-mono text-[10px] text-muted-foreground ml-auto">Ord: {obj.ordem}</span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </SectionCardShell>
         )
@@ -457,7 +545,7 @@ export function OccurrenceTechnicalSheet({
             collapsedSummary={
               <span className="text-[11px] text-muted-foreground truncate hidden sm:inline ml-1">
                 • Pane: <b className={o.teve_pane ? 'text-red-500' : ''}>{o.teve_pane ? 'SIM' : 'NÃO'}</b>
-                {o.turno && ` • Turno ${o.turno}`}
+                {o.turno && ` • ${formatTurnoLabel(o.turno)}`}
                 {o.especialidade && ` • ${o.especialidade}`}
               </span>
             }
@@ -491,8 +579,13 @@ export function OccurrenceTechnicalSheet({
                 >
                   <span className="text-[11px] text-muted-foreground block">Duração Avaria:</span>
                   <p className="font-bold text-foreground mt-0.5">
-                    {o.duracao_avaria_min ? `${Math.round(o.duracao_avaria_min)} min` : '-'}
+                    {o.duracao_avaria_min != null ? `${Math.round(o.duracao_avaria_min)} min` : '-'}
                   </p>
+                  {(o.inicio_avaria || o.fim_avaria) && (
+                    <span className="text-[10px] font-mono text-muted-foreground block mt-0.5">
+                      {o.inicio_avaria ? fmtNaiveShort(o.inicio_avaria) : '?'} → {o.fim_avaria ? fmtNaiveShort(o.fim_avaria) : '?'}
+                    </span>
+                  )}
                 </div>
                 <div
                   onClick={(e) => {
@@ -504,7 +597,7 @@ export function OccurrenceTechnicalSheet({
                 >
                   <span className="text-[11px] text-muted-foreground block">Turno:</span>
                   <p className="font-bold text-foreground mt-0.5">
-                    {o.turno ? `Turno ${o.turno}` : '-'}
+                    {o.turno ? formatTurnoLabel(o.turno) : '-'}
                   </p>
                 </div>
                 <div
@@ -734,7 +827,7 @@ export function OccurrenceTechnicalSheet({
             }
             collapsedSummary={
               <span className="text-[11px] text-muted-foreground truncate hidden sm:inline ml-1">
-                — {o.confirmations.length} técnico(s)
+                — {Math.max(o.quantidade_executantes || 0, o.confirmations.length)} executante(s)
                 {confirmacaoFormatted ? ` • Últ. conf: ${confirmacaoFormatted}` : ''}
                 {` (${o.hh_total_minutos} min)`}
               </span>
@@ -745,6 +838,21 @@ export function OccurrenceTechnicalSheet({
               className="p-3 sm:p-4 space-y-2 cursor-pointer hover:bg-muted/15 transition-colors group/body"
               title="Clique para destacar no PDF"
             >
+              <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
+                <span>
+                  Executantes: <strong className="text-foreground">{Math.max(o.quantidade_executantes || 0, o.confirmations.length)}</strong>
+                </span>
+                {o.primeira_confirmacao_em && (
+                  <span>
+                    1ª Confirmação: <strong className="font-mono text-foreground">{fmtNaiveDateTime(o.primeira_confirmacao_em)}</strong>
+                  </span>
+                )}
+                {o.ultima_confirmacao_em && (
+                  <span>
+                    Última Confirmação: <strong className="font-mono text-foreground">{fmtNaiveDateTime(o.ultima_confirmacao_em)}</strong>
+                  </span>
+                )}
+              </div>
               {o.confirmations && o.confirmations.length > 0 && (
                 <div className="overflow-x-auto rounded-lg border border-border/50">
                   <table className="w-full text-left text-xs">
@@ -769,7 +877,9 @@ export function OccurrenceTechnicalSheet({
                           <td className="py-1.5 px-2 font-medium text-foreground">{c.nome_executante || '-'}</td>
                           <td className="py-1.5 px-2 text-muted-foreground">{c.centro_trabalho || '-'}</td>
                           <td className="py-1.5 px-2 font-mono text-muted-foreground">{c.matricula || '-'}</td>
-                          <td className="py-1.5 px-2 text-right font-bold text-foreground">{c.duracao_min} min</td>
+                          <td className="py-1.5 px-2 text-right font-bold text-foreground">
+                            {c.duracao_min != null ? `${c.duracao_min} min` : '-'}
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -873,11 +983,20 @@ export function OccurrenceTechnicalSheet({
                       </div>
                       <div className="flex items-center gap-1.5">
                         <span className="text-[10px] text-muted-foreground font-mono">
-                          {new Date(c.created_at).toLocaleString('pt-BR', {
-                            dateStyle: 'short',
-                            timeStyle: 'short',
-                          })}
+                          {fmtSystemDateTime(c.created_at)}
                         </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingCommentId(c.id)
+                            setEditingCommentText(c.comment_text)
+                            setEditingCommentAction(c.is_action_item)
+                          }}
+                          className="text-muted-foreground hover:text-primary p-0.5 rounded transition-colors cursor-pointer"
+                          title="Editar parecer"
+                        >
+                          <Pencil className="size-3.5" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => handleDeleteComment(c.id)}
@@ -888,9 +1007,43 @@ export function OccurrenceTechnicalSheet({
                         </button>
                       </div>
                     </div>
-                    <p className="text-foreground leading-relaxed whitespace-pre-line text-[11px] sm:text-xs">
-                      {c.comment_text}
-                    </p>
+                    {editingCommentId === c.id ? (
+                      <div className="space-y-2 pt-1">
+                        <Textarea
+                          value={editingCommentText}
+                          onChange={(e) => setEditingCommentText(e.target.value)}
+                          className="text-xs min-h-[60px]"
+                        />
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={editingCommentAction}
+                              onChange={(e) => setEditingCommentAction(e.target.checked)}
+                              className="size-3.5 rounded"
+                            />
+                            <span>Item de Ação</span>
+                          </label>
+                          <div className="flex items-center gap-1">
+                            <Button type="button" size="xs" variant="ghost" onClick={() => setEditingCommentId(null)}>
+                              <X className="size-3 mr-0.5" /> Cancelar
+                            </Button>
+                            <Button
+                              type="button"
+                              size="xs"
+                              onClick={() => handleSaveEditedComment(c.id)}
+                              disabled={!editingCommentText.trim()}
+                            >
+                              <Check className="size-3 mr-0.5" /> Salvar
+                            </Button>
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="text-foreground leading-relaxed whitespace-pre-line text-[11px] sm:text-xs">
+                        {c.comment_text}
+                      </p>
+                    )}
                   </div>
                 ))}
                 {o.comments.length === 0 && (
@@ -910,10 +1063,11 @@ export function OccurrenceTechnicalSheet({
       {/* ========== FIXED NON-SCROLLING TOP NAVIGATION & CONTROLS BAR ========== */}
       <div className="shrink-0 bg-card/95 backdrop-blur-sm border-b border-border/70 px-2.5 sm:px-4 py-2 flex items-center justify-between gap-2 z-20 shadow-2xs">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="font-semibold text-muted-foreground truncate font-mono text-[11px]">
+          <span className="font-semibold text-muted-foreground truncate font-mono text-[11px] flex items-center gap-1.5">
             {currentIndex !== undefined && totalCount !== undefined
               ? `Ocorrência ${currentIndex + 1} de ${totalCount}`
               : 'Ficha Técnica'}
+            {isRefreshing && <Loader2 className="size-3 animate-spin text-primary shrink-0" />}
           </span>
 
           {locCount > 1 && o.posicao_funcional && (
@@ -1013,7 +1167,7 @@ export function OccurrenceTechnicalSheet({
       </div>
 
       {/* ========== SCROLLABLE SHEET BODY ========== */}
-      <div className="flex-1 overflow-y-auto p-2.5 sm:p-4 space-y-3 sm:space-y-4">
+      <div ref={scrollBodyRef} className="flex-1 overflow-y-auto p-2.5 sm:p-4 space-y-3 sm:space-y-4">
         {/* ---------------- 1. IDENTIFIERS, DATES & TRIAGE CARD ---------------- */}
         <div
           className={cn(
@@ -1083,9 +1237,54 @@ export function OccurrenceTechnicalSheet({
                   {o.status_ordem}
                 </Badge>
               )}
+
+              {o.arvore_planta && (
+                <Badge variant="outline" className="font-mono text-[10px] text-primary border-primary/30">
+                  {o.arvore_planta}
+                </Badge>
+              )}
+
+              {o.prioridade_sap && (
+                <Badge variant="outline" className="font-mono text-[10px]">
+                  Prio SAP: {o.prioridade_sap}
+                </Badge>
+              )}
+
+              {o.grupo_planejamento && (
+                <button
+                  type="button"
+                  onClick={() => onHighlightField?.('grupo_planejamento')}
+                  title="Clique para destacar Grupo de Planejamento no PDF"
+                  className="inline-flex items-center px-1.5 py-0.5 rounded border border-border bg-muted/40 font-mono text-[10px] text-muted-foreground hover:text-foreground cursor-pointer"
+                >
+                  Grp: {o.grupo_planejamento}
+                </button>
+              )}
+
+              {o.reportado_por_nome && (
+                <button
+                  type="button"
+                  onClick={() => onHighlightField?.('reportado_por')}
+                  title="Clique para destacar Reportado Por no PDF"
+                  className="inline-flex items-center px-1.5 py-0.5 rounded border border-border bg-muted/40 text-[10px] text-muted-foreground hover:text-foreground cursor-pointer"
+                >
+                  Rep: {o.reportado_por_nome}
+                </button>
+              )}
+
+              {o.tags_customizadas?.map((tag) => (
+                <Badge key={tag} variant="info" className="text-[10px] font-mono">
+                  #{tag}
+                </Badge>
+              ))}
             </div>
 
-            {/* Multiple PDF Reports Selector */}
+            {/* PDF Reports Info / Selector */}
+            {o.mappings && o.mappings.length === 1 && (
+              <span className="text-[10px] text-muted-foreground font-mono truncate max-w-[220px]" title={o.mappings[0].document_filename}>
+                PDF: {o.mappings[0].document_filename}
+              </span>
+            )}
             {o.mappings && o.mappings.length > 1 && (
               <div className="flex items-center gap-1 text-[11px] shrink-0">
                 <span className="text-muted-foreground">PDF Vinculado:</span>
@@ -1099,7 +1298,8 @@ export function OccurrenceTechnicalSheet({
                 >
                   {o.mappings.map((m, idx) => (
                     <option key={m.id} value={m.id}>
-                      Relatório {idx + 1} ({m.document_filename})
+                      Relatório {idx + 1} ({m.document_filename}
+                      {m.report_period_start ? ` — ${fmtNaiveDate(m.report_period_start)}` : ''})
                     </option>
                   ))}
                 </select>
@@ -1135,14 +1335,14 @@ export function OccurrenceTechnicalSheet({
                   <span className="text-[10px] text-muted-foreground uppercase tracking-wide block">
                     Data de Abertura SAP
                   </span>
-                  <span className="font-mono text-xs font-bold text-foreground truncate block">
+                  <span className="font-mono text-xs font-bold text-foreground whitespace-nowrap block">
                     {aberturaFormatted || 'Não informada'}
                   </span>
                 </div>
               </div>
               {o.turno && (
                 <Badge variant="outline" className="text-[10px] font-mono shrink-0">
-                  {o.turno}
+                  {formatTurnoLabel(o.turno)}
                 </Badge>
               )}
             </button>
@@ -1171,7 +1371,7 @@ export function OccurrenceTechnicalSheet({
                   </span>
                   <span
                     className={cn(
-                      'font-mono text-xs font-bold truncate block',
+                      'font-mono text-xs font-bold whitespace-nowrap block',
                       confirmacaoFormatted ? 'text-foreground' : 'text-muted-foreground font-normal'
                     )}
                   >
@@ -1278,7 +1478,7 @@ export function OccurrenceTechnicalSheet({
                   </p>
                   <p className="text-[11px] text-amber-800 dark:text-amber-300">
                     Status atual: <b className="uppercase">{o.jump_status || 'PENDENTE'}</b>
-                    {o.jump_retirado_em && ` (Retirado em: ${o.jump_retirado_em.split('T')[0]})`}
+                    {o.jump_retirado_em && ` (Retirado em: ${formatFlexibleDateTime(o.jump_retirado_em)})`}
                   </p>
                 </div>
               </div>
@@ -1295,10 +1495,34 @@ export function OccurrenceTechnicalSheet({
         </div>
 
         {/* ---------------- DYNAMICALLY ORDERED FIELD CARDS ---------------- */}
-        {order.map((secKey, idx) => renderSection(secKey, idx, order.length))}
+        {(() => {
+          const visibleKeys = order.filter((k) => {
+            if (config[k] === 'hidden') return false
+            if (k === 'modo_falha' && !o.defeito && !o.causa) return false
+            if (k === 'descricao_notificacao' && !o.descricao_longa_notificacao) return false
+            if (k === 'descricao_ordem' && !o.descricao_longa_ordem) return false
+            if (k === 'operacoes' && (!o.operacoes || o.operacoes.length === 0)) return false
+            if (k === 'executantes_hh' && (!o.confirmations || o.confirmations.length === 0) && !o.texto_confirmacao) return false
+            return true
+          })
+          return visibleKeys.map((secKey, idx) => renderSection(secKey, idx, visibleKeys.length))
+        })()}
       </div>
     </div>
   )
+}
+
+function formatTurnoLabel(turno: string): string {
+  const trimmed = turno.trim()
+  if (/^turno\s+/i.test(trimmed)) return trimmed
+  return trimmed.length <= 2 ? `Turno ${trimmed}` : trimmed
+}
+
+function formatFlexibleDateTime(iso: string): string {
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(iso)) {
+    return fmtSystemDateTime(iso)
+  }
+  return fmtNaiveDateTime(iso)
 }
 
 function formatFullOpeningDate(

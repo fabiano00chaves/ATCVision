@@ -44,10 +44,18 @@ export function AppHeader() {
     setTheme((t) => (t === 'dark' ? 'light' : 'dark'))
   }
 
+  const buildTitle = [
+    `Versão: v${__APP_VERSION__}`,
+    `Commit: ${__BUILD_COMMIT__}`,
+    __BUILD_DATE__ ? `Build: ${__BUILD_DATE__}` : null,
+  ]
+    .filter(Boolean)
+    .join(' | ')
+
   return (
     <>
       <header className="h-12 border-b bg-card px-4 flex items-center justify-between z-30 shrink-0">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 min-w-0">
           <Button
             variant="ghost"
             size="icon"
@@ -58,15 +66,19 @@ export function AppHeader() {
             <PanelLeft className="size-4" />
           </Button>
 
-          <Link to="/" className="flex items-center gap-2 font-bold tracking-wider text-sm">
-            <div className="size-7 rounded bg-amber-600 flex items-center justify-center text-white shadow-xs font-mono text-xs">
+          <Link to="/" className="flex items-center gap-2 font-bold tracking-wider text-sm min-w-0" title={buildTitle}>
+            <div className="size-7 rounded bg-amber-600 flex items-center justify-center text-white shadow-xs font-mono text-xs shrink-0">
               ATC
             </div>
-            <div className="flex flex-col">
-              <span className="font-mono text-xs tracking-wider uppercase font-bold text-foreground">
-                Vision <span className="text-[10px] text-primary font-normal">v1.0</span>
+            <div className="flex flex-col min-w-0">
+              <span className="font-mono text-xs tracking-wider uppercase font-bold text-foreground flex items-baseline gap-1.5 whitespace-nowrap">
+                <span>Vision</span>
+                <span className="text-[10px] text-primary font-normal normal-case tracking-normal">
+                  v{__APP_VERSION__}
+                  <span className="text-[9px] text-muted-foreground"> · {__BUILD_COMMIT__}</span>
+                </span>
               </span>
-              <span className="text-[9px] text-muted-foreground leading-none">
+              <span className="text-[9px] text-muted-foreground leading-none truncate">
                 Confiabilidade & Auditoria SAP PM
               </span>
             </div>

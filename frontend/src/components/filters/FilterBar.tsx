@@ -32,9 +32,8 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
+import { ARVORES } from '@/lib/labels'
 import { FunctionalLocationInput } from './FunctionalLocationInput'
-
-const ARVORES = ['BOF1', 'SLM1', 'CCS1', 'CCS2', 'CCS3', 'PCC1', 'COM0'] as const
 
 interface FilterBarProps {
   filters: OccurrenceFilters

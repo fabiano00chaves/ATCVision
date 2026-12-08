@@ -9,7 +9,7 @@ from app.api.deps import get_current_user
 from app.db.models import User
 from app.db.session import get_db
 from app.schemas.setting import DailyWindowOut
-from app.services.occurrence_service import get_system_settings
+from app.services.occurrence_service import get_system_settings, plant_now_naive
 
 router = APIRouter()
 
@@ -37,14 +37,14 @@ async def get_daily_window(
     except Exception:
         cutoff_time = time(6, 0, 0)
 
-    # Reference date
+    # Reference date (in configured plant timezone, never UTC container date)
     if ref:
         try:
             ref_date = date.fromisoformat(ref)
         except ValueError:
-            ref_date = date.today()
+            ref_date = plant_now_naive(sys_settings.get("timezone")).date()
     else:
-        ref_date = date.today()
+        ref_date = plant_now_naive(sys_settings.get("timezone")).date()
 
     if mode == "last24":
         # ref - 1 day 06:00 to ref 06:00

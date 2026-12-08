@@ -27,6 +27,8 @@ class DayBreakdown(BaseModel):
     PREVENTIVA_TEMPO: int = 0
     pane_min: float = 0.0
 
+    model_config = {"extra": "allow"}
+
 
 class KpisOut(BaseModel):
     total: int

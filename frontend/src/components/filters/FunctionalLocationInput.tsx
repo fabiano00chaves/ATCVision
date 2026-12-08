@@ -159,8 +159,8 @@ export function FunctionalLocationInput({
   return (
     <div ref={containerRef} className={cn('space-y-2 text-xs relative', className)}>
       {/* Input bar with quick actions */}
-      <div className="flex items-center gap-1.5">
-        <div className="relative flex-1">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <div className="relative flex-1 min-w-[150px]">
           <Tag className="absolute left-2.5 top-2 size-3.5 text-muted-foreground" />
           <Input
             value={inputValue}

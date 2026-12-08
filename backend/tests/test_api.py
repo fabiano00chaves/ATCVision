@@ -13,6 +13,9 @@ async def test_health_check(client: AsyncClient):
     data = resp.json()
     assert data["status"] == "ok"
     assert data["db"] is True
+    assert data["version"] == "1.1.0"
+    assert "commit" in data
+    assert "build_date" in data
 
 
 @pytest.mark.asyncio

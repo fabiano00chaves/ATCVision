@@ -28,6 +28,45 @@ if (typeof window !== 'undefined') {
   }
 }
 
+interface CachedPdfEntry {
+  bytes: Uint8Array
+  blobUrl: string
+}
+
+const MAX_PDF_CACHE = 8
+const pdfBinaryCache = new Map<string, CachedPdfEntry>()
+
+function getCachedPdf(documentId: string): CachedPdfEntry | undefined {
+  const entry = pdfBinaryCache.get(documentId)
+  if (!entry) return undefined
+  // Refresh LRU order
+  pdfBinaryCache.delete(documentId)
+  pdfBinaryCache.set(documentId, entry)
+  return entry
+}
+
+function setCachedPdf(documentId: string, entry: CachedPdfEntry) {
+  const prev = pdfBinaryCache.get(documentId)
+  if (prev && prev.blobUrl !== entry.blobUrl) {
+    try {
+      URL.revokeObjectURL(prev.blobUrl)
+    } catch {}
+  }
+  pdfBinaryCache.delete(documentId)
+  pdfBinaryCache.set(documentId, entry)
+  while (pdfBinaryCache.size > MAX_PDF_CACHE) {
+    const oldestKey = pdfBinaryCache.keys().next().value
+    if (!oldestKey) break
+    const oldest = pdfBinaryCache.get(oldestKey)
+    pdfBinaryCache.delete(oldestKey)
+    if (oldest) {
+      try {
+        URL.revokeObjectURL(oldest.blobUrl)
+      } catch {}
+    }
+  }
+}
+
 interface PdfViewerProps {
   documentId: string
   activeMapping?: Mapping | null
@@ -94,6 +133,7 @@ export function PdfViewer({
   onPageChange,
   onCollapse,
 }: PdfViewerProps) {
+  const initialCached = getCachedPdf(documentId)
   const [numPages, setNumPages] = useState<number>(0)
   const [currentPage, setCurrentPage] = useState<number>(1)
   const [scale, setScale] = useState<number>(() => {
@@ -104,40 +144,61 @@ export function PdfViewer({
   })
   const [rotation, setRotation] = useState<number>(0)
   const [loading, setLoading] = useState<boolean>(true)
-  const [fetchingBinary, setFetchingBinary] = useState<boolean>(true)
+  const [fetchingBinary, setFetchingBinary] = useState<boolean>(() => !initialCached)
   const [fetchError, setFetchError] = useState<string | null>(null)
   const [docLoadError, setDocLoadError] = useState<string | null>(null)
-  const [pdfData, setPdfData] = useState<ArrayBuffer | null>(null)
-  const [pdfBlobUrl, setPdfBlobUrl] = useState<string | null>(null)
+  const [pdfBytes, setPdfBytes] = useState<Uint8Array | null>(() => initialCached?.bytes ?? null)
+  const [pdfBlobUrl, setPdfBlobUrl] = useState<string | null>(() => initialCached?.blobUrl ?? null)
   const [reloadKey, setReloadKey] = useState<number>(0)
   const [viewMode, setViewMode] = useState<'canvas' | 'native'>('canvas')
+  const [isNotFoundError, setIsNotFoundError] = useState<boolean>(false)
 
   const containerRef = useRef<HTMLDivElement>(null)
   const pageRefs = useRef<Record<number, HTMLDivElement | null>>({})
+  const suppressScrollUntilRef = useRef<number>(0)
+  const manualZoomRef = useRef<boolean>(false)
+  const [autoFitTick, setAutoFitTick] = useState<number>(0)
 
-  // 1. Fetch PDF Binary directly with native fetch and credentials
+  // 1. Fetch PDF Binary (with LRU memory cache so revisiting PDFs never re-fetches)
   useEffect(() => {
     let active = true
-    let currentBlobUrl: string | null = null
+    if (reloadKey === 0) {
+      const cached = getCachedPdf(documentId)
+      if (cached) {
+        setPdfBytes(cached.bytes)
+        setPdfBlobUrl(cached.blobUrl)
+        setFetchingBinary(false)
+        setFetchError(null)
+        setIsNotFoundError(false)
+        setDocLoadError(null)
+        return
+      }
+    } else {
+      const old = pdfBinaryCache.get(documentId)
+      if (old) {
+        pdfBinaryCache.delete(documentId)
+        try {
+          URL.revokeObjectURL(old.blobUrl)
+        } catch {}
+      }
+    }
+
     setFetchingBinary(true)
     setFetchError(null)
+    setIsNotFoundError(false)
     setDocLoadError(null)
     setLoading(true)
     setNumPages(0)
+    setPdfBytes(null)
+    setPdfBlobUrl(null)
     pageRefs.current = {}
 
-    // Revoke previous blob URL to prevent memory leaks
-    if (pdfBlobUrl) {
-      try {
-        URL.revokeObjectURL(pdfBlobUrl)
-      } catch {}
-    }
-
-    const pdfFileUrl = `/api/v1/documents/${documentId}/file?v=${reloadKey}`
+    const pdfFileUrl = `/api/v1/documents/${documentId}/file${reloadKey > 0 ? `?v=${reloadKey}` : ''}`
 
     fetch(pdfFileUrl, { credentials: 'include' })
       .then(async (res) => {
         if (!res.ok) {
+          if (res.status === 404 && active) setIsNotFoundError(true)
           let detail = `Erro HTTP ${res.status}`
           try {
             const errJson = await res.json()
@@ -150,14 +211,13 @@ export function PdfViewer({
         return res.blob()
       })
       .then(async (blob) => {
-        if (!active) return
         const blobUrl = URL.createObjectURL(blob)
-        currentBlobUrl = blobUrl
-        setPdfBlobUrl(blobUrl)
-
         const buffer = await blob.arrayBuffer()
+        const bytes = new Uint8Array(buffer)
+        setCachedPdf(documentId, { bytes, blobUrl })
         if (!active) return
-        setPdfData(buffer)
+        setPdfBlobUrl(blobUrl)
+        setPdfBytes(bytes)
         setFetchingBinary(false)
       })
       .catch((err) => {
@@ -170,54 +230,92 @@ export function PdfViewer({
 
     return () => {
       active = false
-      if (currentBlobUrl) {
-        try {
-          URL.revokeObjectURL(currentBlobUrl)
-        } catch {}
-      }
     }
   }, [documentId, reloadKey])
 
-  // Memoize file input for react-pdf as binary data
+  // Copy Uint8Array per mount/view switch so pdf.js worker transfer never detaches our cached bytes
   const fileSource = useMemo(() => {
-    if (!pdfData) return null
-    return { data: pdfData }
-  }, [pdfData])
+    if (!pdfBytes || viewMode !== 'canvas') return null
+    return { data: pdfBytes.slice() }
+  }, [pdfBytes, viewMode])
 
-  // Fit scale dynamically to container width
-  const fitToWidth = () => {
-    if (!containerRef.current) return
+  // Compute fitted scale synchronously so <Page> canvases mount once at the final scale
+  const computeFittedScale = (targetPage = currentPage): number | null => {
+    if (!containerRef.current) return null
     const containerW = containerRef.current.clientWidth
-    if (!containerW) return
+    if (!containerW) return null
+    // Ignore transient narrow widths on desktop before flex/Panel layout settles
+    if (containerW < 360 && typeof window !== 'undefined' && window.innerWidth >= 768) {
+      return null
+    }
     const normRot = ((rotation % 360) + 360) % 360
-    const pageSize0 = activeMapping?.page_sizes?.[0]
-    const effectivePageW = (normRot === 90 || normRot === 270)
-      ? (pageSize0?.h || 842)
-      : (pageSize0?.w || 595)
+    const pageSize =
+      activeMapping?.page_sizes?.[targetPage - 1] || activeMapping?.page_sizes?.[0]
+    const effectivePageW =
+      normRot === 90 || normRot === 270 ? pageSize?.h || 842 : pageSize?.w || 595
     const padding = containerW < 640 ? 16 : 32
     const availableW = Math.max(180, containerW - padding)
-    const newScale = Math.min(2.5, Math.max(0.4, Number((availableW / effectivePageW).toFixed(2))))
-    setScale(newScale)
+    return Math.min(2.5, Math.max(0.4, Number((availableW / effectivePageW).toFixed(2))))
   }
 
-  // Window resize handler for narrow/mobile screens
+  const fitToWidth = (targetPage = currentPage) => {
+    manualZoomRef.current = false
+    const newScale = computeFittedScale(targetPage)
+    if (newScale !== null) setScale(newScale)
+  }
+
+  const autoFitCheckRef = useRef<() => void>(() => {})
+  autoFitCheckRef.current = () => {
+    if (manualZoomRef.current || viewMode !== 'canvas') return
+    const targetPage = targetBBoxes[0]?.page || activeMapping?.start_page || currentPage
+    const fitted = computeFittedScale(targetPage)
+    if (fitted !== null && Math.abs(fitted - scale) >= 0.02) {
+      setScale(fitted)
+      setAutoFitTick((t) => t + 1)
+    }
+  }
+
+  // Re-fit cleanly when container width settles (e.g. cached PDF mount before Panel width settles) or window resizes
   useEffect(() => {
+    const el = containerRef.current
+    if (!el || viewMode !== 'canvas') return
+
+    autoFitCheckRef.current()
+
+    let ro: ResizeObserver | null = null
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        autoFitCheckRef.current()
+      })
+      ro.observe(el)
+    }
+
     const handleResize = () => {
-      if (containerRef.current && (containerRef.current.clientWidth < 768 || window.innerWidth < 768)) {
-        fitToWidth()
+      if (el.clientWidth < 768 || window.innerWidth < 768) {
+        fitToWidth(currentPage)
+      } else {
+        autoFitCheckRef.current()
       }
     }
     window.addEventListener('resize', handleResize)
-    return () => window.removeEventListener('resize', handleResize)
-  }, [activeMapping])
+    return () => {
+      ro?.disconnect()
+      window.removeEventListener('resize', handleResize)
+    }
+  }, [viewMode, fetchingBinary, fetchError, !!fileSource])
 
   const onDocumentLoadSuccess = ({ numPages }: { numPages: number }) => {
+    const initialTargetPage =
+      targetBBoxes[0]?.page || activeMapping?.start_page || 1
+    if (!manualZoomRef.current) {
+      const fitted = computeFittedScale(initialTargetPage)
+      if (fitted !== null) {
+        setScale(fitted)
+      }
+    }
     setNumPages(numPages)
     setLoading(false)
     setDocLoadError(null)
-    setTimeout(() => {
-      fitToWidth()
-    }, 60)
   }
 
   const onDocumentLoadError = (err: any) => {
@@ -226,23 +324,58 @@ export function PdfViewer({
     setDocLoadError(err?.message || 'Erro ao processar as páginas do documento PDF')
   }
 
-  const scrollToPage = (pageNumber: number, yOffset?: number, attempt = 0) => {
+  const scrollToPage = (pageNumber: number, targetBox?: BBox, attempt = 0) => {
     if (pageNumber < 1 || (numPages > 0 && pageNumber > numPages)) return
     const el = pageRefs.current[pageNumber]
     if (el && containerRef.current) {
-      if (yOffset !== undefined && !isNaN(yOffset)) {
-        const pageW = el.clientWidth || 595
-        const origW = activeMapping?.page_sizes?.[pageNumber - 1]?.w || 595
-        const pageScale = origW > 0 ? pageW / origW : scale
-        const targetTop = Math.max(0, el.offsetTop + yOffset * pageScale - 60)
+      suppressScrollUntilRef.current = Date.now() + 450
+      if (targetBox) {
+        const pageSize = activeMapping?.page_sizes?.[pageNumber - 1]
+        const origW = pageSize?.w || 595
+        const origH = pageSize?.h || 842
+        const normRot = ((rotation % 360) + 360) % 360
+        const rotW = normRot === 90 || normRot === 270 ? origH : origW
+        const pageW = el.clientWidth || rotW * scale
+        const pageScale = rotW > 0 ? pageW / rotW : scale
+        const box = transformBBox(targetBox, rotation, origW, origH, pageScale)
+        const targetTop = Math.max(0, el.offsetTop + box.top - 60)
         containerRef.current.scrollTo({ top: targetTop, behavior: 'smooth' })
       } else {
-        el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        const targetTop = Math.max(0, el.offsetTop - 8)
+        containerRef.current.scrollTo({ top: targetTop, behavior: 'smooth' })
       }
       setCurrentPage(pageNumber)
       if (onPageChange) onPageChange(pageNumber)
     } else if (attempt < 8) {
-      setTimeout(() => scrollToPage(pageNumber, yOffset, attempt + 1), 60)
+      setTimeout(() => scrollToPage(pageNumber, targetBox, attempt + 1), 60)
+    }
+  }
+
+  const handleContainerScroll = () => {
+    if (Date.now() < suppressScrollUntilRef.current) return
+    const container = containerRef.current
+    if (!container || numPages === 0) return
+    const centerY = container.scrollTop + container.clientHeight * 0.35
+    let bestPage = currentPage
+    let bestDist = Infinity
+    for (let p = 1; p <= numPages; p++) {
+      const el = pageRefs.current[p]
+      if (!el) continue
+      const top = el.offsetTop
+      const bottom = top + el.offsetHeight
+      if (centerY >= top && centerY <= bottom) {
+        bestPage = p
+        break
+      }
+      const dist = Math.abs(centerY - top)
+      if (dist < bestDist) {
+        bestDist = dist
+        bestPage = p
+      }
+    }
+    if (bestPage !== currentPage) {
+      setCurrentPage(bestPage)
+      onPageChange?.(bestPage)
     }
   }
 
@@ -257,23 +390,29 @@ export function PdfViewer({
     return []
   }, [highlightBBoxes, highlightFieldKey, activeMapping])
 
+  const prevBBoxesRef = useRef<BBox[]>(targetBBoxes)
+
   // Smooth scroll to highlighted bbox or occurrence start page
   useEffect(() => {
     if (loading || numPages === 0) return
+    const bboxesChanged = prevBBoxesRef.current !== targetBBoxes
+    prevBBoxesRef.current = targetBBoxes
 
     if (targetBBoxes && targetBBoxes.length > 0) {
       const targetPage = targetBBoxes[0].page
       if (targetPage && targetPage <= numPages) {
-        // If in native mode, automatically switch to canvas so user sees the glowing bounding box
         if (viewMode === 'native') {
-          setViewMode('canvas')
+          if (bboxesChanged) setViewMode('canvas')
+          return
         }
-        scrollToPage(targetPage, targetBBoxes[0].y0)
+        scrollToPage(targetPage, targetBBoxes[0])
       }
     } else if (activeMapping?.start_page && activeMapping.start_page <= numPages) {
-      scrollToPage(activeMapping.start_page)
+      if (viewMode === 'canvas') {
+        scrollToPage(activeMapping.start_page)
+      }
     }
-  }, [targetBBoxes, activeMapping, loading, numPages])
+  }, [targetBBoxes, activeMapping, loading, numPages, autoFitTick])
 
   const bboxesToRender = targetBBoxes
 
@@ -342,7 +481,7 @@ export function PdfViewer({
                 variant="ghost"
                 size="icon"
                 className="h-6 w-6"
-                onClick={fitToWidth}
+                onClick={() => fitToWidth(currentPage)}
                 title="Ajustar à largura da tela"
               >
                 <Scaling className="size-3.5 text-primary" />
@@ -351,7 +490,10 @@ export function PdfViewer({
                 variant="ghost"
                 size="icon"
                 className="h-6 w-6"
-                onClick={() => setScale((s) => Math.max(0.4, Number((s - 0.15).toFixed(2))))}
+                onClick={() => {
+                  manualZoomRef.current = true
+                  setScale((s) => Math.max(0.4, Number((s - 0.15).toFixed(2))))
+                }}
                 title="Reduzir Zoom (-)"
               >
                 <ZoomOut className="size-3.5" />
@@ -363,7 +505,10 @@ export function PdfViewer({
                 variant="ghost"
                 size="icon"
                 className="h-6 w-6"
-                onClick={() => setScale((s) => Math.min(2.5, Number((s + 0.15).toFixed(2))))}
+                onClick={() => {
+                  manualZoomRef.current = true
+                  setScale((s) => Math.min(2.5, Number((s + 0.15).toFixed(2))))
+                }}
                 title="Aumentar Zoom (+)"
               >
                 <ZoomIn className="size-3.5" />
@@ -443,7 +588,7 @@ export function PdfViewer({
       )}
 
       {/* MAIN VIEWER AREA */}
-      <div className="flex-1 overflow-hidden relative flex flex-col">
+      <div className="flex-1 w-full min-w-0 overflow-hidden relative flex flex-col">
         {/* 1. Fetching Binary State */}
         {fetchingBinary && (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-muted-foreground">
@@ -463,7 +608,7 @@ export function PdfViewer({
             </div>
             <p className="font-bold text-sm text-foreground mb-1">PDF Físico Não Disponível</p>
             <p className="text-muted-foreground text-xs leading-relaxed mb-4">
-              {fetchError.includes('404')
+              {isNotFoundError || fetchError.includes('404')
                 ? 'O arquivo binário do PDF não foi localizado ou foi liberado para economia de espaço no servidor. Todos os dados da notificação e ordem SAP continuam preservados no sistema.'
                 : fetchError}
             </p>
@@ -494,7 +639,8 @@ export function PdfViewer({
         {!fetchingBinary && !fetchError && fileSource && viewMode === 'canvas' && (
           <div
             ref={containerRef}
-            className="flex-1 overflow-auto p-2 sm:p-4 flex flex-col items-center gap-3 sm:gap-4 relative touch-pan-x touch-pan-y"
+            onScroll={handleContainerScroll}
+            className="w-full min-w-0 flex-1 overflow-auto p-2 sm:p-4 flex flex-col items-center gap-3 sm:gap-4 relative touch-pan-x touch-pan-y"
           >
             <Document
               file={fileSource}
@@ -533,6 +679,9 @@ export function PdfViewer({
                   const pageSize = activeMapping?.page_sizes?.[pageNum - 1]
                   const origW = pageSize?.w || 595
                   const origH = pageSize?.h || 842
+                  const normRot = ((rotation % 360) + 360) % 360
+                  const boxW = (normRot === 90 || normRot === 270 ? origH : origW) * scale
+                  const boxH = (normRot === 90 || normRot === 270 ? origW : origH) * scale
                   const pageBBoxes = (bboxesToRender || []).filter((b) => b && b.page === pageNum)
                   const recordBBoxes = (activeMapping?.field_bboxes?.['record'] || []).filter(
                     (b) => b && b.page === pageNum
@@ -544,6 +693,7 @@ export function PdfViewer({
                       ref={(el) => {
                         pageRefs.current[pageNum] = el
                       }}
+                      style={{ minWidth: `${boxW}px`, minHeight: `${boxH}px` }}
                       className="relative shadow-md bg-white rounded-xs border border-border shrink-0"
                     >
                       <Page

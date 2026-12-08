@@ -35,6 +35,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
+import { ARVORES } from '@/lib/labels'
 
 export interface PresetManagerModalProps {
   open: boolean
@@ -74,7 +75,6 @@ const AVAILABLE_COLORS = [
   { hex: '#ec4899', label: 'Rosa' },
 ]
 
-const ARVORES = ['BOF1', 'SLM1', 'CCS1', 'CCS2', 'CCS3', 'PCC1', 'COM0'] as const
 const SPECIALTIES: { value: Especialidade; label: string }[] = [
   { value: 'ELETRICA', label: '⚡ Elétrica / Automação' },
   { value: 'MECANICA', label: '⚙️ Mecânica' },

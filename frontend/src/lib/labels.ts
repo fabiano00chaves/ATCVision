@@ -88,7 +88,7 @@ export const ESPECIALIDADE_COLORS: Record<Especialidade, string> = {
   OUTRA: '#94a3b8',
 }
 
-export const ARVORES = ['BOF1', 'SLM1', 'CCS1', 'CCS2', 'CCS3', 'PCC1', 'COM0'] as const
+export const ARVORES = ['BOF1', 'SLM1', 'CCS0', 'CCS1', 'CCS2', 'CCS3', 'PCC1', 'COM0'] as const
 
 export const TURNOS = ['Turno A', 'Turno B', 'Turno C', 'Turno D', 'D Dia', 'N Noite']
 
@@ -128,7 +128,9 @@ export const FIELD_LABELS: Record<FieldKey, string> = {
 export const GROUPING_LABELS: Record<GroupingField, string> = {
   none: 'Sem agrupamento',
   arvore_planta: 'Árvore da planta',
+  posicao_funcional: 'Posição funcional',
   tipo_ocorrencia: 'Tipo de ocorrência',
+  status_atc: 'Status ATC',
   turno: 'Turno',
   especialidade: 'Especialidade',
 }
@@ -145,6 +147,8 @@ export const FORMAT_LABELS: Record<ExportFormat, string> = {
   pdf: 'PDF Executivo',
   xlsx: 'Excel (.xlsx)',
   csv: 'CSV',
+  html: 'HTML',
+  json: 'JSON',
   whatsapp: 'WhatsApp / Teams',
   markdown: 'Markdown',
 }

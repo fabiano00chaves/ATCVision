@@ -35,6 +35,8 @@ from app.services.occurrence_service import (
     apply_occurrence_filters,
     apply_occurrence_sorting,
     compute_confirmation_bounds,
+    get_system_settings,
+    plant_now_naive,
 )
 
 router = APIRouter()
@@ -170,9 +172,8 @@ async def get_occurrence_counts(
     # Remove preset_id from global filters for counting individual presets
     filters.pop("preset_id", None)
 
-    # 1. Base total count for current time window / filters
-    base_query = select(Occurrence)
-    filtered_base = await apply_occurrence_filters(base_query, dict(filters), db)
+    # 1. Base total count for current time window / filters (select ID only to avoid JSON DISTINCT issues)
+    filtered_base = await apply_occurrence_filters(select(Occurrence.id), dict(filters), db)
     total_res = await db.execute(select(func.count()).select_from(filtered_base.subquery()))
     total = total_res.scalar() or 0
 
@@ -184,7 +185,7 @@ async def get_occurrence_counts(
     for p in presets:
         p_filters = dict(filters)
         p_filters["preset_id"] = p.id
-        p_query = await apply_occurrence_filters(select(Occurrence), p_filters, db)
+        p_query = await apply_occurrence_filters(select(Occurrence.id), p_filters, db)
         p_cnt_res = await db.execute(select(func.count()).select_from(p_query.subquery()))
         p_cnt = p_cnt_res.scalar() or 0
         preset_counts.append({"preset_id": p.id, "count": p_cnt})
@@ -195,6 +196,7 @@ async def get_occurrence_counts(
 @router.get("/{occurrence_id}", response_model=OccurrenceDetailOut)
 async def get_occurrence_detail(
     occurrence_id: str,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -257,11 +259,11 @@ async def get_occurrence_detail(
 
     same_location_count = 1
     if occ.posicao_funcional:
-        loc_cnt_res = await db.execute(
-            select(func.count(Occurrence.id)).where(
-                Occurrence.posicao_funcional == occ.posicao_funcional
-            )
-        )
+        detail_filters = dict(request.query_params)
+        loc_base = select(Occurrence.id).where(Occurrence.posicao_funcional == occ.posicao_funcional)
+        if detail_filters:
+            loc_base = await apply_occurrence_filters(loc_base, detail_filters, db)
+        loc_cnt_res = await db.execute(select(func.count()).select_from(loc_base.subquery()))
         same_location_count = int(loc_cnt_res.scalar() or 1)
 
     primeira_conf = occ.primeira_confirmacao_em
@@ -337,6 +339,7 @@ async def get_occurrence_detail(
 @router.patch("/{occurrence_id}", response_model=OccurrenceDetailOut)
 async def patch_occurrence(
     occurrence_id: str,
+    request: Request,
     payload: OccurrencePatch,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -370,14 +373,15 @@ async def patch_occurrence(
     if payload.jump_status is not None:
         occ.jump_status = payload.jump_status
         if payload.jump_status == "RETIRADO":
-            occ.jump_retirado_em = datetime.now(timezone.utc)
+            sys_settings = await get_system_settings(db)
+            occ.jump_retirado_em = plant_now_naive(sys_settings.get("timezone"))
         elif payload.jump_status == "PENDENTE":
             occ.jump_retirado_em = None
 
     await db.commit()
     await db.refresh(occ)
 
-    return await get_occurrence_detail(occurrence_id, db, current_user)
+    return await get_occurrence_detail(occurrence_id, request, db, current_user)
 
 
 @router.get("/{occurrence_id}/neighbors", response_model=NeighborsOut)

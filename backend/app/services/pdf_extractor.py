@@ -119,6 +119,18 @@ NEGATIVE_VALUE_RE = re.compile(r"^\s*(?:n[ãa]o|nao|n|na|n/a|nenhum[a]?|sem|-+|0
 POSITIVE_FLAG_RE = re.compile(r"^\s*(?:sim|s|x|yes|\[x\]|☒|✔|✓)\b", re.I)
 JUMP_KEYWORD_RE = re.compile(
     r"\b(jump\w*|jumper\w*|by-?\s?pass\w*|forces?|for[çc]ad[oa]s?|for[çc]amento|for[çc]ou)\b", re.I)
+JUMP_RETIRADO_RE = re.compile(
+    r"(?:"
+    r"\b(?:jump\w*|jumper\w*|by-?\s?pass\w*|forces?|for[çc]ad[oa]s?)\b\W+(?:\w+\W+){0,3}?\b(?:retirad[oa]s?|removid[oa]s?|normalizad[oa]s?|desfeit[oa]s?|cancelad[oa]s?|desativad[oa]s?|restaurad[oa]s?|desfor[çc]ad[oa]s?)\b"
+    r"|"
+    r"\b(?:retirad[oa]s?|removid[oa]s?|normalizad[oa]s?|desfeit[oa]s?|cancelad[oa]s?|desativad[oa]s?|restaurad[oa]s?|desfor[çc]ad[oa]s?)\b\W+(?:\w+\W+){0,3}?\b(?:jump\w*|jumper\w*|by-?\s?pass\w*|forces?|for[çc]ad[oa]s?)\b"
+    r")",
+    re.I,
+)
+JUMP_PENDING_GUARD_RE = re.compile(
+    r"(?:aguardando|para|necess[áa]rio|falta|solicitar|pendente|programad[oa]|n[ãa]o|nao|ainda|previst[oa])\W+(?:\w+\W+){0,3}$",
+    re.I,
+)
 PANE_TITLE_RE = re.compile(r"\bpane\b", re.I)
 NEGATION_BEFORE_RE = re.compile(r"(sem|n[ãa]o|nao|nenhum[a]?|retirad[oa]s?|removid[oa]s?)\W+(?:\w+\W+){0,2}$", re.I)
 SAP_STATUS_RE = re.compile(
@@ -262,6 +274,7 @@ class ParsedOccurrence:
     tem_jump_force: bool = False
     jump_origem: str | None = None  # LABEL | KEYWORD
     detalhe_jump_tarefas: str | None = None
+    jump_status: str | None = None  # PENDENTE | RETIRADO
     hh_total_minutos: int = 0
     quantidade_executantes: int = 0
     operacoes: list[dict[str, str]] = field(default_factory=list)
@@ -367,6 +380,7 @@ def normalize_turno(raw: str | None) -> str | None:
     s = clean_spaces(raw)
     if not s:
         return None
+    s = re.sub(r"^(?:Turno\s+)+", "Turno ", s, flags=re.I)
     m = re.match(r"^(?:Turno\s*)?([A-D])\b(?!\s*[-–]?\s*Dia)", s, re.I)
     if re.match(r"^D\s*[-–]?\s*Dia\b", s, re.I):
         return "D Dia"
@@ -1247,6 +1261,25 @@ class RecordParser:
                         break
                 if o.tem_jump_force:
                     break
+        if o.tem_jump_force:
+            removed = False
+            for txt in (
+                o.detalhe_jump_tarefas or "",
+                o.texto_confirmacao or "",
+                o.descricao_longa_notificacao or "",
+                o.descricao_longa_ordem or "",
+                o.titulo or "",
+            ):
+                if not txt:
+                    continue
+                for jm in JUMP_RETIRADO_RE.finditer(txt):
+                    prefix = txt[max(0, jm.start() - 50) : jm.start()]
+                    if not JUMP_PENDING_GUARD_RE.search(prefix):
+                        removed = True
+                        break
+                if removed:
+                    break
+            o.jump_status = "RETIRADO" if removed else "PENDENTE"
         # HH
         o.hh_total_minutos = int(sum(c.duracao_min for c in o.confirmations))
         people = {(c.matricula or c.nome_executante or "?") for c in o.confirmations}

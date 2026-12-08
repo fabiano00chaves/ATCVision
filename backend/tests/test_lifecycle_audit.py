@@ -434,14 +434,20 @@ async def test_schema_validations_enums_and_whitespace_comments(client: AsyncCli
 
 
 def test_filter_datetime_parsing_timezone_naive():
-    """Verifica que strings de datas com timezone ISO são convertidas para UTC naive corretamente."""
-    # Data com offset -03:00 (Brasília)
+    """Verifica que strings de datas com timezone ISO são convertidas para o fuso da planta (naive) corretamente."""
+    # Data com offset -03:00 (Brasília -> America/Sao_Paulo naive mantém 15:30)
     dt = parse_filter_datetime("2026-11-12T15:30:00-03:00", is_end=False)
     assert dt is not None
     assert dt.tzinfo is None
-    # 15:30 -03:00 é 18:30 UTC
-    assert dt.hour == 18
+    assert dt.hour == 15
     assert dt.minute == 30
+
+    # Data UTC (Z) -> convertida para America/Sao_Paulo (-03:00) naive
+    dt_utc = parse_filter_datetime("2026-11-12T18:30:00Z", is_end=False)
+    assert dt_utc is not None
+    assert dt_utc.tzinfo is None
+    assert dt_utc.hour == 15
+    assert dt_utc.minute == 30
 
     # Data somente (sem hora), como fim de período -> inclusivo 23:59:59.999999
     dt_end = parse_filter_datetime("2026-11-12", is_end=True)

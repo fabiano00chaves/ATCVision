@@ -44,6 +44,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
+import { fmtNaiveDate, fmtNaiveDateTime, parseNaive } from '@/lib/datetime'
 
 export function Documents() {
   const { user } = useAuth()
@@ -73,7 +74,7 @@ export function Documents() {
   const [selectedDocIds, setSelectedDocIds] = useState<string[]>([])
 
   const [page, setPage] = useState(1)
-  const pageSize = 100
+  const pageSize = 500
 
   const loadData = async (currentPage = page) => {
     setLoading(true)
@@ -127,7 +128,10 @@ export function Documents() {
 
       // 3. Period filter
       if (periodFilter !== 'all') {
-        const docDate = doc.report_period_start ? new Date(doc.report_period_start) : new Date(doc.created_at)
+        const p = doc.report_period_start ? parseNaive(doc.report_period_start) : null
+        const docDate = p
+          ? new Date(p.y, p.mo - 1, p.d, p.h, p.mi, p.s)
+          : new Date(doc.created_at)
         const diffDays = (now.getTime() - docDate.getTime()) / (1000 * 3600 * 24)
 
         if (periodFilter === '7d' && diffDays > 7) return false
@@ -169,7 +173,8 @@ export function Documents() {
     const groupMap: Record<string, typeof groups[0]> = {}
 
     for (const doc of filteredDocuments) {
-      const dt = doc.report_period_start ? new Date(doc.report_period_start) : new Date(doc.created_at)
+      const p = doc.report_period_start ? parseNaive(doc.report_period_start) : null
+      const dt = p ? new Date(p.y, p.mo - 1, p.d, p.h, p.mi, p.s) : new Date(doc.created_at)
       const key = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`
 
       if (!groupMap[key]) {
@@ -354,7 +359,7 @@ export function Documents() {
                 <span className="text-[10px] text-muted-foreground block truncate">Cobertura do Acervo</span>
                 <span className="text-[11px] font-medium font-mono text-foreground truncate block">
                   {stats.oldest_report_date
-                    ? `${new Date(stats.oldest_report_date).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: '2-digit' })} → ${stats.newest_report_date ? new Date(stats.newest_report_date).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: '2-digit' }) : 'Hoje'}`
+                    ? `${fmtNaiveDate(stats.oldest_report_date)} → ${stats.newest_report_date ? fmtNaiveDate(stats.newest_report_date) : 'Hoje'}`
                     : 'Em sincronização'}
                 </span>
               </div>
@@ -463,6 +468,14 @@ export function Documents() {
                 className="h-6"
               >
                 30d
+              </Button>
+              <Button
+                size="xs"
+                variant={periodFilter === 'this_month' ? 'default' : 'ghost'}
+                onClick={() => setPeriodFilter('this_month')}
+                className="h-6"
+              >
+                Este Mês
               </Button>
             </div>
 
@@ -836,20 +849,12 @@ function DocumentRow({
       </td>
 
       {/* Shift Period */}
-      <td className="p-2.5 text-muted-foreground text-[11px]">
+      <td className="p-2.5 text-muted-foreground text-[11px] whitespace-nowrap">
         {doc.report_period_start ? (
           <span>
-            {new Date(doc.report_period_start).toLocaleString('pt-BR', {
-              dateStyle: 'short',
-              timeStyle: 'short',
-            })}
+            {fmtNaiveDateTime(doc.report_period_start)}
             {' → '}
-            {doc.report_period_end
-              ? new Date(doc.report_period_end).toLocaleString('pt-BR', {
-                  dateStyle: 'short',
-                  timeStyle: 'short',
-                })
-              : ''}
+            {doc.report_period_end ? fmtNaiveDateTime(doc.report_period_end) : ''}
           </span>
         ) : (
           '-'
@@ -857,13 +862,8 @@ function DocumentRow({
       </td>
 
       {/* Emission Date */}
-      <td className="p-2.5 text-muted-foreground text-[11px]">
-        {doc.emitted_at
-          ? new Date(doc.emitted_at).toLocaleString('pt-BR', {
-              dateStyle: 'short',
-              timeStyle: 'short',
-            })
-          : '-'}
+      <td className="p-2.5 text-muted-foreground text-[11px] whitespace-nowrap">
+        {doc.emitted_at ? fmtNaiveDateTime(doc.emitted_at) : '-'}
       </td>
 
       {/* Pages */}

@@ -13,6 +13,14 @@ RUN npm ci
 
 # Copy source code and build
 COPY . .
+
+ARG VITE_APP_VERSION=1.1.0
+ARG BUILD_COMMIT=local
+ARG BUILD_DATE=
+ENV VITE_APP_VERSION=$VITE_APP_VERSION \
+    VITE_BUILD_COMMIT=$BUILD_COMMIT \
+    VITE_BUILD_DATE=$BUILD_DATE
+
 RUN npm run build
 
 # Stage 2: Serve with lightweight Nginx

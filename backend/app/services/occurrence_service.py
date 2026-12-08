@@ -5,9 +5,10 @@ import logging
 import os
 import re
 import shutil
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 try:
     import pymupdf as fitz
@@ -20,6 +21,7 @@ from sqlalchemy import (
     desc,
     exists,
     func,
+    not_,
     or_,
     select,
     update,
@@ -311,6 +313,8 @@ async def ingest_pdf_file(
                 existing_occ.detalhe_jump_tarefas = (
                     parsed_occ.detalhe_jump_tarefas or existing_occ.detalhe_jump_tarefas
                 )
+                if parsed_occ.jump_status and (existing_occ.jump_status is None or existing_occ.jump_status == "PENDENTE"):
+                    existing_occ.jump_status = parsed_occ.jump_status
                 if parsed_occ.hh_total_minutos is not None:
                     existing_occ.hh_total_minutos = max(existing_occ.hh_total_minutos or 0, parsed_occ.hh_total_minutos)
                 if parsed_occ.quantidade_executantes is not None:
@@ -403,7 +407,7 @@ async def ingest_pdf_file(
                     tem_jump_force=parsed_occ.tem_jump_force,
                     jump_origem=parsed_occ.jump_origem,
                     detalhe_jump_tarefas=parsed_occ.detalhe_jump_tarefas,
-                    jump_status="PENDENTE" if parsed_occ.tem_jump_force else None,
+                    jump_status=parsed_occ.jump_status or ("PENDENTE" if parsed_occ.tem_jump_force else None),
                     hh_total_minutos=parsed_occ.hh_total_minutos,
                     quantidade_executantes=parsed_occ.quantidade_executantes,
                     primeira_confirmacao_em=conf_min,
@@ -488,7 +492,27 @@ def parse_csv_param(val: Any) -> List[str]:
     return [p.strip().strip("'\"") for p in tokens if p.strip().strip("'\"")]
 
 
-def parse_filter_datetime(val: Any, is_end: bool = False) -> Optional[datetime]:
+def get_plant_tz(tz_name: Optional[str] = None) -> tzinfo:
+    """Returns tzinfo for the configured plant timezone, falling back to UTC-3 on systems without tzdata."""
+    name = tz_name or settings.TIMEZONE or "America/Sao_Paulo"
+    try:
+        return ZoneInfo(name)
+    except Exception:
+        if name in ("America/Sao_Paulo", "America/Fortaleza", "America/Recife", "Brazil/East"):
+            return timezone(timedelta(hours=-3))
+        return timezone.utc
+
+
+def plant_now_naive(tz_name: Optional[str] = None) -> datetime:
+    """Returns current plant-local datetime as naive (matching SAP naive columns)."""
+    return datetime.now(get_plant_tz(tz_name)).replace(tzinfo=None)
+
+
+def parse_filter_datetime(
+    val: Any,
+    is_end: bool = False,
+    tz_name: Optional[str] = None,
+) -> Optional[datetime]:
     if not val:
         return None
     s = str(val).strip()
@@ -498,7 +522,7 @@ def parse_filter_datetime(val: Any, is_end: bool = False) -> Optional[datetime]:
         clean = s.replace("Z", "+00:00").replace("z", "+00:00")
         dt = datetime.fromisoformat(clean)
         if dt.tzinfo is not None:
-            dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+            dt = dt.astimezone(get_plant_tz(tz_name)).replace(tzinfo=None)
         if is_end and len(s) == 10:
             dt = dt.replace(hour=23, minute=59, second=59, microsecond=999999)
         return dt
@@ -546,8 +570,23 @@ async def apply_occurrence_filters(
         if date_mode in ("confirmacao", "atividade"):
             start_date = dt_start.date() if dt_start is not None else None
             end_date = dt_end.date() if dt_end is not None else None
+            # For midnight-only SAP confirmation dates (no explicit clock time), a morning shift cutoff
+            # like 2026-11-11T06:00:00 must not pull in date-only confirmations from 2026-11-11.
+            midnight_end_date = end_date
+            if dt_end is not None and end_date is not None:
+                is_full_day_end = dt_end.time() >= time(23, 59, 0)
+                if not is_full_day_end and (start_date is None or end_date > start_date) and dt_end.time() < time(12, 0, 0):
+                    midnight_end_date = end_date - timedelta(days=1)
 
-            exact_conf_conds = [Occurrence.ultima_confirmacao_em.isnot(None)]
+            is_midnight_conf = and_(
+                func.extract("hour", Occurrence.ultima_confirmacao_em) == 0,
+                func.extract("minute", Occurrence.ultima_confirmacao_em) == 0,
+                func.extract("second", Occurrence.ultima_confirmacao_em) == 0,
+            )
+            exact_conf_conds = [
+                Occurrence.ultima_confirmacao_em.isnot(None),
+                not_(is_midnight_conf),
+            ]
             if dt_start is not None:
                 exact_conf_conds.append(Occurrence.ultima_confirmacao_em >= dt_start)
             if dt_end is not None:
@@ -555,14 +594,12 @@ async def apply_occurrence_filters(
 
             midnight_conds = [
                 Occurrence.ultima_confirmacao_em.isnot(None),
-                func.extract("hour", Occurrence.ultima_confirmacao_em) == 0,
-                func.extract("minute", Occurrence.ultima_confirmacao_em) == 0,
-                func.extract("second", Occurrence.ultima_confirmacao_em) == 0,
+                is_midnight_conf,
             ]
             if start_date is not None:
                 midnight_conds.append(Occurrence.ultima_confirmacao_em >= datetime.combine(start_date, time(0, 0, 0)))
-            if end_date is not None:
-                midnight_conds.append(Occurrence.ultima_confirmacao_em <= datetime.combine(end_date, time(0, 0, 0)))
+            if midnight_end_date is not None:
+                midnight_conds.append(Occurrence.ultima_confirmacao_em <= datetime.combine(midnight_end_date, time(0, 0, 0)))
 
             conf_row_conds = [
                 OccurrenceConfirmation.occurrence_id == Occurrence.id,
@@ -574,8 +611,8 @@ async def apply_occurrence_filters(
             ]
             if start_date is not None:
                 conf_row_conds.append(OccurrenceConfirmation.data_execucao >= start_date)
-            if end_date is not None:
-                conf_row_conds.append(OccurrenceConfirmation.data_execucao <= end_date)
+            if midnight_end_date is not None:
+                conf_row_conds.append(OccurrenceConfirmation.data_execucao <= midnight_end_date)
 
             conf_clause = or_(
                 and_(*exact_conf_conds),
@@ -593,7 +630,14 @@ async def apply_occurrence_filters(
 
     doc_ids = parse_csv_param(filters.get("document_ids"))
     if doc_ids:
-        query = query.join(Occurrence.mappings).where(OccurrencePdfMapping.pdf_document_id.in_(doc_ids)).distinct()
+        query = query.where(
+            exists(
+                select(OccurrencePdfMapping.id).where(
+                    OccurrencePdfMapping.occurrence_id == Occurrence.id,
+                    OccurrencePdfMapping.pdf_document_id.in_(doc_ids),
+                )
+            )
+        )
 
     q = filters.get("q")
     keywords = parse_csv_param(filters.get("keywords"))
@@ -688,7 +732,14 @@ async def apply_occurrence_filters(
 
     jump_status = filters.get("jump_status")
     if jump_status and str(jump_status).upper() != "ALL":
-        query = query.where(Occurrence.jump_status == str(jump_status).upper())
+        js_upper = str(jump_status).upper()
+        if js_upper == "PENDENTE":
+            query = query.where(
+                Occurrence.tem_jump_force.is_(True),
+                or_(Occurrence.jump_status == "PENDENTE", Occurrence.jump_status.is_(None)),
+            )
+        else:
+            query = query.where(Occurrence.jump_status == js_upper)
 
     tags = parse_csv_param(filters.get("tags"))
     if tags:

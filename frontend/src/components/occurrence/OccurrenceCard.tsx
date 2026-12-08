@@ -336,7 +336,7 @@ export function OccurrenceCard({
           )}
           {o.turno && (
             <span className="font-bold font-mono px-1.5 py-0.5 rounded bg-muted/80 text-foreground border border-border/40">
-              T-{o.turno}
+              {formatTurnoBadge(o.turno)}
             </span>
           )}
         </div>
@@ -476,6 +476,11 @@ export function OccurrenceCard({
       </div>
     </article>
   )
+}
+
+function formatTurnoBadge(turno: string): string {
+  const clean = turno.replace(/^turno\s+/i, '').trim()
+  return clean.length <= 2 ? `T-${clean}` : clean
 }
 
 function formatOpeningLabel(

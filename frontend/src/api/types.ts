@@ -12,7 +12,7 @@ export type PrioridadeATC = 'BAIXA' | 'MEDIA' | 'ALTA' | 'CRITICA'
 export type Especialidade = 'ELETRICA' | 'MECANICA' | 'OUTRA'
 export type JumpStatus = 'PENDENTE' | 'RETIRADO' | null
 export type IngestionSource = 'MANUAL_UPLOAD' | 'WATCH_FOLDER' | 'WEBHOOK_API'
-export type Arvore = 'BOF1' | 'SLM1' | 'CCS1' | 'CCS2' | 'CCS3' | 'PCC1' | 'COM0'
+export type Arvore = 'BOF1' | 'SLM1' | 'CCS0' | 'CCS1' | 'CCS2' | 'CCS3' | 'PCC1' | 'COM0'
 
 export interface Paginated<T> {
   items: T[]
@@ -416,12 +416,20 @@ export interface FailureModes {
 export type JumpFilter = 'PENDENTE' | 'RETIRADO' | 'ALL'
 
 // ---------- Reports ----------
-export type ExportFormat = 'pdf' | 'xlsx' | 'csv' | 'whatsapp' | 'markdown'
-export type GroupingField = 'arvore_planta' | 'tipo_ocorrencia' | 'turno' | 'especialidade' | 'none'
+export type ExportFormat = 'pdf' | 'xlsx' | 'csv' | 'html' | 'json' | 'whatsapp' | 'markdown'
+export type GroupingField =
+  | 'arvore_planta'
+  | 'posicao_funcional'
+  | 'tipo_ocorrencia'
+  | 'status_atc'
+  | 'turno'
+  | 'especialidade'
+  | 'none'
 export type ReportFieldKey =
   | 'nota_ordem'
   | 'posicao_funcional'
   | 'arvore_completa'
+  | 'arvore_planta'
   | 'titulo_resumo'
   | 'pane'
   | 'jump'
@@ -429,9 +437,18 @@ export type ReportFieldKey =
   | 'executantes_hh'
   | 'defeito_causa'
   | 'status_atc'
+  | 'flags_atc'
   | 'turno_abertura'
   | 'datas_cronologia'
   | 'tipo'
+  | 'especialidade'
+  | 'equipamento'
+  | 'status_ordem'
+  | 'prioridade_sap'
+  | 'duracao_avaria_min'
+  | 'reportado_por'
+  | 'grupo_planejamento'
+  | 'descricoes_longas'
 export type ReportScope = 'relevant_or_analyze' | 'relevant' | 'analyze' | 'meeting' | 'all'
 
 export interface ReportTemplate {
@@ -527,6 +544,8 @@ export interface Health {
   status: string
   db: boolean
   version: string
+  commit?: string
+  build_date?: string
 }
 
 // ---------- Functional Locations Tree ----------

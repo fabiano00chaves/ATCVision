@@ -114,13 +114,14 @@ export const presetsApi = {
 
 // ---------------- Dashboards ----------------
 export const dashboardsApi = {
-  kpis: (f: OccurrenceFilters) => request<Kpis>('/dashboards/kpis', { query: filtersToQuery(f) }),
-  badActors: (f: OccurrenceFilters, days: number, min_count = 2) =>
-    request<BadActors>('/dashboards/bad-actors', { query: { ...filtersToQuery(f), days, min_count } }),
-  failureModes: (f: OccurrenceFilters) =>
-    request<FailureModes>('/dashboards/failure-modes', { query: filtersToQuery(f) }),
-  jumps: (f: OccurrenceFilters, jump_status: JumpFilter) =>
-    request<Paginated<OccurrenceSummary>>('/dashboards/jumps', { query: { ...filtersToQuery(f), jump_status } }),
+  kpis: (f: OccurrenceFilters, signal?: AbortSignal) =>
+    request<Kpis>('/dashboards/kpis', { query: filtersToQuery(f), signal }),
+  badActors: (f: OccurrenceFilters, days: number, min_count = 2, signal?: AbortSignal) =>
+    request<BadActors>('/dashboards/bad-actors', { query: { ...filtersToQuery(f), days, min_count }, signal }),
+  failureModes: (f: OccurrenceFilters, signal?: AbortSignal) =>
+    request<FailureModes>('/dashboards/failure-modes', { query: filtersToQuery(f), signal }),
+  jumps: (f: OccurrenceFilters, jump_status: JumpFilter, signal?: AbortSignal) =>
+    request<Paginated<OccurrenceSummary>>('/dashboards/jumps', { query: { ...filtersToQuery(f), jump_status }, signal }),
 }
 
 // ---------------- Reports ----------------
