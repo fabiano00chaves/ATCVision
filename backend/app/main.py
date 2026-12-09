@@ -42,13 +42,19 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             log.warning("Could not probe postgres extensions: %s", e)
 
-    # 2. Ensure tables exist in clean transaction
+    # 2. Ensure tables exist in clean transaction (serialized across concurrent uvicorn workers)
     try:
         async with engine.begin() as conn:
+            is_sqlite = settings.DATABASE_URL.startswith("sqlite")
+            if not is_sqlite:
+                # Serialize concurrent multi-worker schema bootstrap/ALTERs in PostgreSQL
+                await conn.execute(text("SELECT pg_advisory_xact_lock(74281901)"))
+
             await conn.run_sync(Base.metadata.create_all)
 
+            add_col = "ADD COLUMN" if is_sqlite else "ADD COLUMN IF NOT EXISTS"
+
             # 2.1 Idempotent column migrations for existing databases (PostgreSQL & SQLite)
-            is_sqlite = settings.DATABASE_URL.startswith("sqlite")
             if is_sqlite:
                 col_res = await conn.execute(text("PRAGMA table_info(occurrences)"))
                 existing_cols = {row[1] for row in col_res.fetchall()}
@@ -64,27 +70,33 @@ async def lifespan(app: FastAPI):
             migrations = []
             if "flag_destaque_reuniao" not in existing_cols:
                 migrations.append(
-                    "ALTER TABLE occurrences ADD COLUMN flag_destaque_reuniao BOOLEAN NOT NULL DEFAULT FALSE"
+                    f"ALTER TABLE occurrences {add_col} flag_destaque_reuniao BOOLEAN NOT NULL DEFAULT FALSE"
                 )
             if "primeira_confirmacao_em" not in existing_cols:
                 migrations.append(
-                    "ALTER TABLE occurrences ADD COLUMN primeira_confirmacao_em TIMESTAMP NULL"
+                    f"ALTER TABLE occurrences {add_col} primeira_confirmacao_em TIMESTAMP NULL"
                 )
             if "ultima_confirmacao_em" not in existing_cols:
                 migrations.append(
-                    "ALTER TABLE occurrences ADD COLUMN ultima_confirmacao_em TIMESTAMP NULL"
+                    f"ALTER TABLE occurrences {add_col} ultima_confirmacao_em TIMESTAMP NULL"
                 )
             if "operational_unit_id" not in existing_cols:
                 migrations.append(
-                    "ALTER TABLE occurrences ADD COLUMN operational_unit_id VARCHAR(36) NULL"
+                    f"ALTER TABLE occurrences {add_col} operational_unit_id VARCHAR(36) NULL"
                 )
             if "area_operacional" not in existing_cols:
                 migrations.append(
-                    "ALTER TABLE occurrences ADD COLUMN area_operacional VARCHAR(64) NULL"
+                    f"ALTER TABLE occurrences {add_col} area_operacional VARCHAR(64) NULL"
                 )
 
             for ddl in migrations:
-                await conn.execute(text(ddl))
+                try:
+                    await conn.execute(text(ddl))
+                except Exception as ddl_err:
+                    if is_sqlite and "duplicate column name" in str(ddl_err).lower():
+                        log.debug("Column already exists in SQLite: %s", ddl_err)
+                    else:
+                        raise
 
             # Ensure new indexes exist safely
             index_ddls = [
@@ -117,26 +129,32 @@ async def lifespan(app: FastAPI):
             rt_migrations = []
             if "orientation" not in rt_cols:
                 rt_migrations.append(
-                    "ALTER TABLE report_templates ADD COLUMN orientation VARCHAR(16) NOT NULL DEFAULT 'landscape'"
+                    f"ALTER TABLE report_templates {add_col} orientation VARCHAR(16) NOT NULL DEFAULT 'landscape'"
                 )
             if "page_break_per_group" not in rt_cols:
                 rt_migrations.append(
-                    "ALTER TABLE report_templates ADD COLUMN page_break_per_group BOOLEAN NOT NULL DEFAULT FALSE"
+                    f"ALTER TABLE report_templates {add_col} page_break_per_group BOOLEAN NOT NULL DEFAULT FALSE"
                 )
             if "layout_mode" not in rt_cols:
                 rt_migrations.append(
-                    "ALTER TABLE report_templates ADD COLUMN layout_mode VARCHAR(16) NOT NULL DEFAULT 'auto'"
+                    f"ALTER TABLE report_templates {add_col} layout_mode VARCHAR(16) NOT NULL DEFAULT 'auto'"
                 )
             if "show_kpis" not in rt_cols:
                 rt_migrations.append(
-                    "ALTER TABLE report_templates ADD COLUMN show_kpis BOOLEAN NOT NULL DEFAULT TRUE"
+                    f"ALTER TABLE report_templates {add_col} show_kpis BOOLEAN NOT NULL DEFAULT TRUE"
                 )
             if "hide_empty_fields" not in rt_cols:
                 rt_migrations.append(
-                    "ALTER TABLE report_templates ADD COLUMN hide_empty_fields BOOLEAN NOT NULL DEFAULT FALSE"
+                    f"ALTER TABLE report_templates {add_col} hide_empty_fields BOOLEAN NOT NULL DEFAULT FALSE"
                 )
             for ddl in rt_migrations:
-                await conn.execute(text(ddl))
+                try:
+                    await conn.execute(text(ddl))
+                except Exception as ddl_err:
+                    if is_sqlite and "duplicate column name" in str(ddl_err).lower():
+                        log.debug("Column already exists in SQLite: %s", ddl_err)
+                    else:
+                        raise
     except Exception as e:
         log.error("Error creating/migrating tables in lifespan: %s", e)
 

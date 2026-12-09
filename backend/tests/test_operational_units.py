@@ -482,3 +482,64 @@ async def test_operational_units_crud_sync_filters_dashboards_and_7_exports(clie
     assert r_del_unit.status_code == 200
     r_list_end = await client.get("/api/v1/operational-units", cookies=cookies)
     assert all(u["code"] != "RH02" for u in r_list_end.json())
+
+
+def test_alembic_upgrade_head_idempotent_after_create_all(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Simulates LXC update.sh collision: DB stamped at c2d3e4f5a6b7 receives Base.metadata.create_all
+    and lifespan column migrations BEFORE `alembic upgrade head` runs (`d4e5f6a7b8c9` -> `e5f6a7b8c9d0`).
+    """
+    import asyncio
+    import sqlite3
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import inspect
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from app.db.models import Base
+
+    backend_dir = Path(__file__).resolve().parents[1]
+    db_file = tmp_path / "lxc_alembic_collision.db"
+    monkeypatch.setattr(settings, "DATABASE_URL", f"sqlite+aiosqlite:///{db_file.as_posix()}")
+
+    cfg = Config(str(backend_dir / "alembic.ini"))
+    cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+
+    # 1. Start from pre-upgrade revision c2d3e4f5a6b7
+    command.upgrade(cfg, "c2d3e4f5a6b7")
+
+    # 2. Simulate new backend container booting first (create_all creates new tables + columns)
+    async def _run_create_all() -> None:
+        eng = create_async_engine(settings.DATABASE_URL)
+        try:
+            async with eng.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+        finally:
+            await eng.dispose()
+
+    asyncio.run(_run_create_all())
+
+    # 3. Run alembic upgrade head over already-created tables/columns -> must not fail
+    command.upgrade(cfg, "head")
+
+    with sqlite3.connect(db_file) as con:
+        version = con.execute("SELECT version_num FROM alembic_version").fetchone()
+        assert version is not None and version[0] == "e5f6a7b8c9d0"
+
+    # 4. Verify downgrade -> re-upgrade path also works cleanly
+    command.downgrade(cfg, "c2d3e4f5a6b7")
+    command.upgrade(cfg, "head")
+
+    with sqlite3.connect(db_file) as con:
+        version_after = con.execute("SELECT version_num FROM alembic_version").fetchone()
+        assert version_after is not None and version_after[0] == "e5f6a7b8c9d0"
+        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        assert {"operational_units", "operational_unit_rules"}.issubset(tables)
+        occ_cols = {r[1] for r in con.execute("PRAGMA table_info(occurrences)").fetchall()}
+        assert {"operational_unit_id", "area_operacional"}.issubset(occ_cols)
+        rt_cols = {r[1] for r in con.execute("PRAGMA table_info(report_templates)").fetchall()}
+        assert {
+            "orientation",
+            "page_break_per_group",
+            "layout_mode",
+            "show_kpis",
+            "hide_empty_fields",
+        }.issubset(rt_cols)
