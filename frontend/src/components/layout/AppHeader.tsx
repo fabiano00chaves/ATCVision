@@ -11,6 +11,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { UploadModal } from './UploadModal'
+import { QuickReportModal } from '@/components/reports/QuickReportModal'
 import {
   Activity,
   FileUp,
@@ -20,12 +21,14 @@ import {
   Shield,
   Sun,
   User,
+  Zap,
 } from 'lucide-react'
 
 export function AppHeader() {
   const { user, logout } = useAuth()
   const { toggleCollapsed, collapsed } = useSidebar()
   const [uploadOpen, setUploadOpen] = useState(false)
+  const [quickReportOpen, setQuickReportOpen] = useState(false)
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     return (localStorage.getItem('atc_theme') as 'light' | 'dark') || 'dark'
   })
@@ -87,6 +90,17 @@ export function AppHeader() {
 
         <div className="flex items-center gap-2">
           <Button
+            variant="outline"
+            size="sm"
+            className="h-7 text-xs font-medium gap-1.5 border-primary/40 text-primary hover:bg-primary/10"
+            onClick={() => setQuickReportOpen(true)}
+            title="Relatório Rápido (Modo Reunião sem análise prévia)"
+          >
+            <Zap className="size-3.5" />
+            <span className="hidden sm:inline">Relatório Rápido</span>
+          </Button>
+
+          <Button
             variant="default"
             size="sm"
             className="h-7 text-xs font-medium"
@@ -141,6 +155,7 @@ export function AppHeader() {
       </header>
 
       <UploadModal open={uploadOpen} onOpenChange={setUploadOpen} />
+      <QuickReportModal open={quickReportOpen} onOpenChange={setQuickReportOpen} />
     </>
   )
 }
