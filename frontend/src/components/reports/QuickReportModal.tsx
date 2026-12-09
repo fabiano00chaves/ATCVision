@@ -6,8 +6,10 @@ import type {
   DateMode,
   ExportFormat,
   GenerateRequest,
+  GroupingField,
   OccurrenceFilters,
   Preset,
+  SortKey,
 } from '@/api/types'
 import {
   Dialog,
@@ -39,6 +41,22 @@ import {
 import { toast } from 'sonner'
 
 const QUICK_REPORT_DAYS_KEY = 'atc_quick_report_days'
+const QUICK_REPORT_SORT_KEY = 'atc_quick_report_sort'
+const QUICK_REPORT_GROUP_KEY = 'atc_quick_report_group'
+
+const QUICK_SORT_OPTIONS: { value: SortKey; label: string }[] = [
+  { value: 'arvore_abertura_asc', label: 'Árvore de cadastro → Data (crescente)' },
+  { value: 'arvore_asc', label: 'Árvore de cadastro → Data (recente primeiro)' },
+  { value: 'data_asc_arvore', label: 'Data (crescente) → Árvore de cadastro' },
+  { value: 'data_desc_arvore', label: 'Data (recente) → Árvore de cadastro' },
+]
+
+const QUICK_GROUP_OPTIONS: { value: GroupingField; label: string }[] = [
+  { value: 'area_operacional', label: 'Por Área Operacional' },
+  { value: 'arvore_planta', label: 'Por Árvore / Área' },
+  { value: 'posicao_funcional', label: 'Por Local da Árvore (PF)' },
+  { value: 'none', label: 'Sem agrupamento (lista contínua)' },
+]
 
 interface QuickReportModalProps {
   open: boolean
@@ -51,6 +69,22 @@ function readInitialDays(): number {
     if (Number.isFinite(raw) && raw >= 1 && raw <= 30) return Math.round(raw)
   } catch {}
   return 1
+}
+
+function readInitialSort(): SortKey {
+  try {
+    const raw = localStorage.getItem(QUICK_REPORT_SORT_KEY) as SortKey | null
+    if (raw && QUICK_SORT_OPTIONS.some((o) => o.value === raw)) return raw
+  } catch {}
+  return 'arvore_abertura_asc'
+}
+
+function readInitialGroup(): GroupingField {
+  try {
+    const raw = localStorage.getItem(QUICK_REPORT_GROUP_KEY) as GroupingField | null
+    if (raw && QUICK_GROUP_OPTIONS.some((o) => o.value === raw)) return raw
+  } catch {}
+  return 'area_operacional'
 }
 
 function pickInitialPresetId(list: Preset[]): string {
@@ -73,6 +107,8 @@ export function QuickReportModal({ open, onOpenChange }: QuickReportModalProps) 
 
   const [days, setDays] = useState<number>(readInitialDays)
   const [dateMode, setDateMode] = useState<DateMode>('atividade')
+  const [sortKey, setSortKey] = useState<SortKey>(readInitialSort)
+  const [groupingField, setGroupingField] = useState<GroupingField>(readInitialGroup)
   const [ignoreTriage, setIgnoreTriage] = useState<boolean>(true)
 
   const [windowInfo, setWindowInfo] = useState<DailyWindow | null>(null)
@@ -122,6 +158,20 @@ export function QuickReportModal({ open, onOpenChange }: QuickReportModalProps) 
     } catch {}
   }
 
+  const updateSortKey = (next: SortKey) => {
+    setSortKey(next)
+    try {
+      localStorage.setItem(QUICK_REPORT_SORT_KEY, next)
+    } catch {}
+  }
+
+  const updateGroupingField = (next: GroupingField) => {
+    setGroupingField(next)
+    try {
+      localStorage.setItem(QUICK_REPORT_GROUP_KEY, next)
+    } catch {}
+  }
+
   // Fetch rolling calendar window for N days
   useEffect(() => {
     if (!open) return
@@ -154,13 +204,14 @@ export function QuickReportModal({ open, onOpenChange }: QuickReportModalProps) 
       delete base.only_relevant
       delete base.only_analyze
     }
+    base.sort = sortKey
     if (windowInfo) {
       base.start = windowInfo.start
       base.end = windowInfo.end
       base.date_mode = dateMode
     }
     return base
-  }, [selectedPreset, ignoreTriage, windowInfo, dateMode])
+  }, [selectedPreset, ignoreTriage, sortKey, windowInfo, dateMode])
 
   // Fetch live matching occurrence count whenever filters/window change
   useEffect(() => {
@@ -214,7 +265,7 @@ export function QuickReportModal({ open, onOpenChange }: QuickReportModalProps) 
   const buildRequest = (format: ExportFormat, preview = false): GenerateRequest => ({
     header_title: headerTitle,
     selected_fields: selectedFields,
-    grouping_field: 'arvore_planta',
+    grouping_field: groupingField,
     include_atc_comments: true,
     format,
     scope: 'all',
@@ -330,6 +381,11 @@ export function QuickReportModal({ open, onOpenChange }: QuickReportModalProps) 
                   {p.arvores?.map((a) => (
                     <Badge key={a} variant="secondary" className="text-[10px] font-mono">
                       Árvore: {a}
+                    </Badge>
+                  ))}
+                  {p.areas_operacionais?.map((area) => (
+                    <Badge key={area} variant="secondary" className="text-[10px] font-mono text-primary">
+                      Área: {area}
                     </Badge>
                   ))}
                   {p.specialties?.map((s) => (
@@ -451,7 +507,46 @@ export function QuickReportModal({ open, onOpenChange }: QuickReportModalProps) 
               </div>
             </div>
 
-            {/* 3. Agile Triage Bypass Toggle */}
+            {/* 3. Tree/Date Ordering & Grouping */}
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+              <div className="space-y-1 sm:col-span-7">
+                <label className="text-[11px] font-semibold text-foreground block">
+                  Ordenação
+                </label>
+                <select
+                  value={sortKey}
+                  onChange={(e) => updateSortKey(e.target.value as SortKey)}
+                  aria-label="Ordenação"
+                  className="w-full h-8 rounded-md border bg-background px-2 text-xs font-medium"
+                >
+                  {QUICK_SORT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1 sm:col-span-5">
+                <label className="text-[11px] font-semibold text-foreground block">
+                  Agrupamento
+                </label>
+                <select
+                  value={groupingField}
+                  onChange={(e) => updateGroupingField(e.target.value as GroupingField)}
+                  aria-label="Agrupamento"
+                  className="w-full h-8 rounded-md border bg-background px-2 text-xs font-medium"
+                >
+                  {QUICK_GROUP_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* 4. Agile Triage Bypass Toggle */}
             <label className="flex items-start gap-2 p-2.5 rounded-md border bg-card cursor-pointer hover:bg-muted/30">
               <input
                 type="checkbox"

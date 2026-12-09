@@ -5,6 +5,7 @@ export const PRESET_CONTROLLED_KEYS = [
   'preset_id',
   'fl_prefixes',
   'arvores',
+  'areas_operacionais',
   'specialties',
   'turnos',
   'planning_groups',
@@ -21,6 +22,7 @@ export function presetToFilters(preset: Preset | null | undefined): OccurrenceFi
   const out: OccurrenceFilters = { preset_id: preset.id }
   if (p.functional_locations_prefixes?.length) out.fl_prefixes = p.functional_locations_prefixes
   if (p.arvores?.length) out.arvores = p.arvores
+  if (p.areas_operacionais?.length) out.areas_operacionais = p.areas_operacionais
   if (p.specialties?.length) out.specialties = p.specialties
   if (p.turnos?.length) out.turnos = p.turnos
   if (p.planning_groups?.length) out.planning_groups = p.planning_groups
@@ -51,6 +53,7 @@ export function countActiveFilters(f: OccurrenceFilters): number {
   return (
     (f.fl_prefixes?.length || 0) +
     (f.arvores?.length || 0) +
+    (f.areas_operacionais?.length || 0) +
     (f.specialties?.length || 0) +
     (f.turnos?.length || 0) +
     (f.planning_groups?.length || 0) +

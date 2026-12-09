@@ -74,6 +74,14 @@ async def lifespan(app: FastAPI):
                 migrations.append(
                     "ALTER TABLE occurrences ADD COLUMN ultima_confirmacao_em TIMESTAMP NULL"
                 )
+            if "operational_unit_id" not in existing_cols:
+                migrations.append(
+                    "ALTER TABLE occurrences ADD COLUMN operational_unit_id VARCHAR(36) NULL"
+                )
+            if "area_operacional" not in existing_cols:
+                migrations.append(
+                    "ALTER TABLE occurrences ADD COLUMN area_operacional VARCHAR(64) NULL"
+                )
 
             for ddl in migrations:
                 await conn.execute(text(ddl))
@@ -84,6 +92,8 @@ async def lifespan(app: FastAPI):
                 "CREATE INDEX IF NOT EXISTS ix_occurrences_ultima_confirmacao_em ON occurrences (ultima_confirmacao_em)",
                 "CREATE INDEX IF NOT EXISTS idx_occurrences_confirmacao_esp ON occurrences (ultima_confirmacao_em, especialidade)",
                 "CREATE INDEX IF NOT EXISTS idx_occurrences_reuniao_abertura ON occurrences (flag_destaque_reuniao, abertura_timestamp)",
+                "CREATE INDEX IF NOT EXISTS ix_occurrences_operational_unit_id ON occurrences (operational_unit_id)",
+                "CREATE INDEX IF NOT EXISTS ix_occurrences_area_operacional ON occurrences (area_operacional)",
             ]
             for idx_ddl in index_ddls:
                 try:

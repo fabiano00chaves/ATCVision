@@ -24,6 +24,8 @@ class FunctionalLocationNodeOut(FunctionalLocationBase):
     children_count: int = 0
     first_seen_at: Optional[datetime] = None
     last_seen_at: Optional[datetime] = None
+    area_operacional: Optional[str] = None
+    operational_unit_color: Optional[str] = None
 
 
 class FunctionalLocationTreeNodeOut(FunctionalLocationNodeOut):

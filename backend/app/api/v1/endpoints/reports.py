@@ -22,6 +22,7 @@ from app.services.occurrence_service import (
     apply_occurrence_sorting,
     get_system_settings,
 )
+from app.services.operational_unit_service import load_unit_maps
 from app.services.report_generator import (
     FIELD_DEFINITIONS,
     generate_csv_report,
@@ -155,7 +156,7 @@ async def generate_report(
 
     if req.occurrence_ids:
         query = base_query.where(Occurrence.id.in_(req.occurrence_ids))
-        sort_key = "abertura_desc"
+        sort_key = str((req.filters or {}).get("sort") or "abertura_desc")
     else:
         filters = dict(req.filters or {})
         sort_key = str(filters.pop("sort", None) or "abertura_desc")
@@ -180,6 +181,7 @@ async def generate_report(
 
     sys_settings = await get_system_settings(db)
     tz_name = sys_settings.get("timezone")
+    area_order_map, area_label_map, _ = await load_unit_maps(db)
 
     filename_prefix = "relatorio_atc_vision"
     disposition = "inline" if req.preview else "attachment"
@@ -192,6 +194,9 @@ async def generate_report(
             include_atc_comments=include_comments,
             grouping_field=grouping,
             tz_name=tz_name,
+            sort_key=sort_key,
+            area_order_map=area_order_map,
+            area_label_map=area_label_map,
         )
         return Response(
             content=pdf_bytes,
@@ -207,6 +212,9 @@ async def generate_report(
             include_atc_comments=include_comments,
             grouping_field=grouping,
             tz_name=tz_name,
+            sort_key=sort_key,
+            area_order_map=area_order_map,
+            area_label_map=area_label_map,
         )
         return Response(
             content=xlsx_bytes,
@@ -221,6 +229,9 @@ async def generate_report(
             include_atc_comments=include_comments,
             grouping_field=grouping,
             include_bom=True,
+            sort_key=sort_key,
+            area_order_map=area_order_map,
+            area_label_map=area_label_map,
         )
         return Response(
             content=csv_text.encode("utf-8"),
@@ -236,6 +247,9 @@ async def generate_report(
             include_atc_comments=include_comments,
             grouping_field=grouping,
             tz_name=tz_name,
+            sort_key=sort_key,
+            area_order_map=area_order_map,
+            area_label_map=area_label_map,
         )
         return Response(
             content=html_text.encode("utf-8"),
@@ -251,6 +265,9 @@ async def generate_report(
             include_atc_comments=include_comments,
             grouping_field=grouping,
             tz_name=tz_name,
+            sort_key=sort_key,
+            area_order_map=area_order_map,
+            area_label_map=area_label_map,
         )
         return Response(
             content=json_text.encode("utf-8"),
@@ -268,6 +285,9 @@ async def generate_report(
             selected_fields=explicit_fields,
             is_markdown=(export_format == "markdown"),
             tz_name=tz_name,
+            sort_key=sort_key,
+            area_order_map=area_order_map,
+            area_label_map=area_label_map,
         )
         return TextReportResponse(text=text, count=len(occurrences))
 

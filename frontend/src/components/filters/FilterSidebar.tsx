@@ -60,6 +60,7 @@ export function FilterSidebar({
     for (const k of [
       'fl_prefixes',
       'arvores',
+      'areas_operacionais',
       'specialties',
       'turnos',
       'planning_groups',

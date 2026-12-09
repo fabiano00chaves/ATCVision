@@ -7,7 +7,7 @@ import re
 import shutil
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
 try:
@@ -42,6 +42,7 @@ from app.db.models import (
     User,
 )
 from app.schemas.occurrence import OccurrencePatch
+from app.services.operational_unit_service import load_active_unit_rules, resolve_fl_to_unit
 from app.services.pdf_extractor import (
     ExtractionResult,
     ParsedOccurrence,
@@ -238,6 +239,7 @@ async def _upsert_parsed_occurrence(
     fl_items_to_learn: List[Dict[str, Any]],
     *,
     replace_sap_fields: bool = False,
+    unit_rules: Optional[Sequence[Any]] = None,
 ) -> Tuple[int, int]:
     """Creates or updates one Occurrence + confirmations + PDF mapping.
     Returns (created_inc, updated_inc). Always preserves ATC human fields/comments/manual jump clearance.
@@ -245,6 +247,9 @@ async def _upsert_parsed_occurrence(
     key = parsed_occ.unique_sap_key
     if not key:
         return 0, 0
+
+    if unit_rules is None:
+        unit_rules = await load_active_unit_rules(db)
 
     existing_occ = await _find_existing_occurrence(db, parsed_occ)
 
@@ -482,6 +487,9 @@ async def _upsert_parsed_occurrence(
                     existing_occ.ultima_confirmacao_em = conf_max
 
         existing_occ.search_text = build_search_text(existing_occ, merged_conf_rows)
+        matched_unit = resolve_fl_to_unit(existing_occ.posicao_funcional, unit_rules) if unit_rules else None
+        existing_occ.operational_unit_id = matched_unit.id if matched_unit else None
+        existing_occ.area_operacional = matched_unit.code if matched_unit else None
 
         db.add(
             OccurrencePdfMapping(
@@ -505,6 +513,7 @@ async def _upsert_parsed_occurrence(
         parsed_occ.confirmations,
         parsed_occ.texto_confirmacao,
     )
+    matched_unit = resolve_fl_to_unit(parsed_occ.posicao_funcional, unit_rules) if unit_rules else None
     new_occ = Occurrence(
         unique_sap_key=key,
         tipo_ocorrencia=parsed_occ.tipo_ocorrencia,
@@ -524,6 +533,8 @@ async def _upsert_parsed_occurrence(
         especialidade=parsed_occ.especialidade,
         posicao_funcional=parsed_occ.posicao_funcional,
         arvore_planta=parsed_occ.arvore_planta,
+        operational_unit_id=matched_unit.id if matched_unit else None,
+        area_operacional=matched_unit.code if matched_unit else None,
         descricao_posicao_funcional=parsed_occ.descricao_posicao_funcional,
         descricao_curta_objeto=parsed_occ.descricao_curta_objeto,
         equipamento_codigo=parsed_occ.equipamento_codigo,
@@ -680,10 +691,16 @@ async def ingest_pdf_file(
         created_count = 0
         updated_count = 0
         fl_items_to_learn: List[Dict[str, Any]] = []
+        unit_rules = await load_active_unit_rules(db)
 
         for parsed_occ in extraction.occurrences:
             c_inc, u_inc = await _upsert_parsed_occurrence(
-                db, pdf_doc, parsed_occ, fl_items_to_learn, replace_sap_fields=False
+                db,
+                pdf_doc,
+                parsed_occ,
+                fl_items_to_learn,
+                replace_sap_fields=False,
+                unit_rules=unit_rules,
             )
             created_count += c_inc
             updated_count += u_inc
@@ -767,10 +784,16 @@ async def reprocess_pdf_document(
         created_count = 0
         updated_count = 0
         fl_items_to_learn: List[Dict[str, Any]] = []
+        unit_rules = await load_active_unit_rules(db)
 
         for parsed_occ in extraction.occurrences:
             c_inc, u_inc = await _upsert_parsed_occurrence(
-                db, pdf_doc, parsed_occ, fl_items_to_learn, replace_sap_fields=True
+                db,
+                pdf_doc,
+                parsed_occ,
+                fl_items_to_learn,
+                replace_sap_fields=True,
+                unit_rules=unit_rules,
             )
             created_count += c_inc
             updated_count += u_inc
@@ -1095,6 +1118,20 @@ async def apply_occurrence_filters(
     arvores = parse_csv_param(filters.get("arvores"))
     if arvores:
         query = query.where(Occurrence.arvore_planta.in_(arvores))
+
+    areas_op = parse_csv_param(filters.get("areas_operacionais"))
+    if areas_op:
+        areas_norm = [a.strip().upper() for a in areas_op if a and a.strip()]
+        if areas_norm:
+            query = query.where(
+                or_(
+                    func.upper(Occurrence.area_operacional).in_(areas_norm),
+                    and_(
+                        Occurrence.area_operacional.is_(None),
+                        func.upper(Occurrence.arvore_planta).in_(areas_norm),
+                    ),
+                )
+            )
 
     fl_desc = filters.get("fl_desc")
     if fl_desc:

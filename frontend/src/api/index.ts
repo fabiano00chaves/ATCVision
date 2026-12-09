@@ -30,6 +30,12 @@ import type {
   OccurrenceFilters,
   OccurrencePatch,
   OccurrenceSummary,
+  OperationalUnit,
+  OperationalUnitInput,
+  OperationalUnitMatchType,
+  OperationalUnitPreviewResult,
+  OperationalUnitRuleInput,
+  OperationalUnitSyncResult,
   Paginated,
   PdfDocument,
   Preset,
@@ -183,6 +189,31 @@ export const functionalLocationsApi = {
     }),
   rebuild: () =>
     request<FunctionalLocationRebuildResult>('/functional-locations/rebuild', { method: 'POST' }),
+}
+
+// ---------------- Operational Units ----------------
+export const operationalUnitsApi = {
+  list: () => request<OperationalUnit[]>('/operational-units'),
+  create: (payload: OperationalUnitInput) =>
+    request<OperationalUnit>('/operational-units', { method: 'POST', json: payload }),
+  update: (unitId: string, payload: Partial<OperationalUnitInput>) =>
+    request<OperationalUnit>(`/operational-units/${unitId}`, { method: 'PATCH', json: payload }),
+  remove: (unitId: string) =>
+    request<{ ok: boolean }>(`/operational-units/${unitId}`, { method: 'DELETE' }),
+  addRules: (unitId: string, rules: OperationalUnitRuleInput[]) =>
+    request<OperationalUnit>(`/operational-units/${unitId}/rules`, { method: 'POST', json: { rules } }),
+  deleteRule: (ruleId: string) =>
+    request<{ ok: boolean }>(`/operational-units/rules/${ruleId}`, { method: 'DELETE' }),
+  previewMatches: (payload: {
+    fl_pattern: string
+    match_type: OperationalUnitMatchType
+    exclude_unit_id?: string | null
+  }) =>
+    request<OperationalUnitPreviewResult>('/operational-units/preview-matches', {
+      method: 'POST',
+      json: payload,
+    }),
+  sync: () => request<OperationalUnitSyncResult>('/operational-units/sync', { method: 'POST' }),
 }
 
 export const tokensApi = {

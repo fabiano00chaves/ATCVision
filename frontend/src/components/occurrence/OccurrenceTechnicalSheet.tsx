@@ -1244,6 +1244,16 @@ export function OccurrenceTechnicalSheet({
                 </Badge>
               )}
 
+              {o.area_operacional && (
+                <Badge
+                  variant="outline"
+                  className="font-mono text-[10px] bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30 font-bold"
+                  title="Área Operacional"
+                >
+                  Área: {o.area_operacional}
+                </Badge>
+              )}
+
               {o.arvore_planta && (
                 <Badge variant="outline" className="font-mono text-[10px] text-primary border-primary/30">
                   {o.arvore_planta}

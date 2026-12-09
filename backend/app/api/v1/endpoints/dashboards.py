@@ -23,6 +23,7 @@ from app.schemas.dashboard import (
     QualityCard,
 )
 from app.services.occurrence_service import apply_occurrence_filters, get_system_settings, plant_now_naive
+from app.services.operational_unit_service import load_unit_maps
 
 router = APIRouter()
 
@@ -45,6 +46,8 @@ async def get_kpis(
     by_especialidade: Dict[str, int] = defaultdict(int)
     by_arvore_counts: Dict[str, int] = defaultdict(int)
     by_arvore_pane: Dict[str, float] = defaultdict(float)
+    by_area_counts: Dict[str, int] = defaultdict(int)
+    by_area_pane: Dict[str, float] = defaultdict(float)
     by_turno: Dict[str, int] = defaultdict(int)
 
     pane_count = 0
@@ -57,6 +60,7 @@ async def get_kpis(
 
     pane_durations: List[float] = []
     pane_durations_arvore: Dict[str, List[float]] = defaultdict(list)
+    pane_durations_area: Dict[str, List[float]] = defaultdict(list)
     pane_durations_esp: Dict[str, List[float]] = defaultdict(list)
 
     by_day_dict: Dict[str, Dict[str, Any]] = defaultdict(
@@ -67,7 +71,9 @@ async def get_kpis(
         by_tipo[o.tipo_ocorrencia] += 1
         by_especialidade[o.especialidade] += 1
         arv = o.arvore_planta or "OUTRA"
+        area_op = (o.area_operacional or o.arvore_planta or "OUTRA").strip() or "OUTRA"
         by_arvore_counts[arv] += 1
+        by_area_counts[area_op] += 1
         if o.turno:
             by_turno[o.turno] += 1
 
@@ -77,9 +83,11 @@ async def get_kpis(
             pane_dur = o.duracao_pane_min if (o.duracao_pane_min or 0) > 0 else (o.duracao_avaria_min or 0.0)
             pane_total_min += pane_dur
             by_arvore_pane[arv] += pane_dur
+            by_area_pane[area_op] += pane_dur
             if pane_dur > 0:
                 pane_durations.append(pane_dur)
                 pane_durations_arvore[arv].append(pane_dur)
+                pane_durations_area[area_op].append(pane_dur)
                 pane_durations_esp[o.especialidade].append(pane_dur)
 
         if o.tem_jump_force:
@@ -107,6 +115,43 @@ async def get_kpis(
                 by_day_dict[d_str]["pane_min"] += pane_dur
 
     mttr_min = round(sum(pane_durations) / len(pane_durations), 1) if pane_durations else None
+
+    unit_order_map, _, unit_meta_map = await load_unit_maps(db)
+
+    def _area_sort_key(item: Dict[str, Any]) -> tuple:
+        code_u = str(item.get("area") or "").upper()
+        if code_u in unit_order_map:
+            return (0, unit_order_map[code_u], code_u)
+        if code_u == "OUTRA":
+            return (2, 0, code_u)
+        return (1, 0, code_u)
+
+    by_area_operacional = sorted(
+        [
+            {
+                "area": k,
+                "name": unit_meta_map.get(k.upper(), {}).get("name", k),
+                "color": unit_meta_map.get(k.upper(), {}).get("color"),
+                "count": v,
+                "pane_min": round(by_area_pane[k], 1),
+            }
+            for k, v in by_area_counts.items()
+        ],
+        key=_area_sort_key,
+    )
+    mttr_by_area_operacional = sorted(
+        [
+            {
+                "area": k,
+                "name": unit_meta_map.get(k.upper(), {}).get("name", k),
+                "color": unit_meta_map.get(k.upper(), {}).get("color"),
+                "mttr_min": round(sum(durs) / len(durs), 1),
+                "count": len(durs),
+            }
+            for k, durs in pane_durations_area.items()
+        ],
+        key=_area_sort_key,
+    )
 
     mttr_by_arvore = sorted(
         [
@@ -136,6 +181,7 @@ async def get_kpis(
         by_tipo=sorted([{"tipo": k, "count": v} for k, v in by_tipo.items()], key=lambda x: (-x["count"], x["tipo"])),
         by_especialidade=sorted([{"especialidade": k, "count": v} for k, v in by_especialidade.items()], key=lambda x: (-x["count"], x["especialidade"])),
         by_arvore=sorted([{"arvore": k, "count": v, "pane_min": round(by_arvore_pane[k], 1)} for k, v in by_arvore_counts.items()], key=lambda x: (-x["count"], x["arvore"])),
+        by_area_operacional=by_area_operacional,
         by_turno=sorted([{"turno": k, "count": v} for k, v in by_turno.items()], key=lambda x: (-x["count"], x["turno"])),
         pane_count=pane_count,
         pane_total_min=round(pane_total_min, 1),
@@ -146,6 +192,7 @@ async def get_kpis(
         hh_total_min=hh_total_min,
         mttr_min=mttr_min,
         mttr_by_arvore=mttr_by_arvore,
+        mttr_by_area_operacional=mttr_by_area_operacional,
         mttr_by_especialidade=mttr_by_esp,
         by_day=by_day,
     )

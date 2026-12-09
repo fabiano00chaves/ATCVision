@@ -33,6 +33,7 @@ import { cn } from '@/lib/utils'
 import { FunctionalLocationInput } from './FunctionalLocationInput'
 import { PREFERRED_PRESET_KEY } from '@/lib/presets'
 import { ARVORES } from '@/lib/labels'
+import { useOperationalUnits } from '@/hooks/useOperationalUnits'
 
 export { ARVORES }
 export const TURNOS = ['Turno A', 'Turno B', 'Turno C', 'Turno D'] as const
@@ -58,7 +59,7 @@ export function sectionActiveCount(id: FilterSectionId, f: OccurrenceFilters): n
     case 'pf':
       return f.fl_prefixes?.length || 0
     case 'arvores':
-      return f.arvores?.length || 0
+      return (f.arvores?.length || 0) + (f.areas_operacionais?.length || 0)
     case 'specialty':
       return f.specialties?.length || 0
     case 'turno':
@@ -191,6 +192,7 @@ export function FilterPanel({ filters, onChange, showPeriod = true, onPresetSave
   const [openMap, toggleSection] = useSectionState()
   const isOpen = (id: string) => openMap[id] ?? true
   const [saveOpen, setSaveOpen] = useState(false)
+  const operationalUnits = useOperationalUnits()
 
   const set = (patch: Partial<OccurrenceFilters>) => onChange({ ...filters, ...patch })
 
@@ -223,6 +225,7 @@ export function FilterPanel({ filters, onChange, showPeriod = true, onPresetSave
   const hasAny =
     !!filters.fl_prefixes?.length ||
     !!filters.arvores?.length ||
+    !!filters.areas_operacionais?.length ||
     !!filters.specialties?.length ||
     !!filters.turnos?.length ||
     !!filters.only_pane ||
@@ -237,6 +240,7 @@ export function FilterPanel({ filters, onChange, showPeriod = true, onPresetSave
     for (const k of [
       'fl_prefixes',
       'arvores',
+      'areas_operacionais',
       'specialties',
       'turnos',
       'planning_groups',
@@ -418,18 +422,49 @@ export function FilterPanel({ filters, onChange, showPeriod = true, onPresetSave
         )
       case 'arvores':
         return (
-          <Section key={id} {...common} onClear={() => set({ arvores: undefined })}>
-            <div className="grid grid-cols-4 gap-1">
-              {ARVORES.map((arv) => (
-                <Chip
-                  key={arv}
-                  active={(filters.arvores || []).includes(arv)}
-                  onClick={() => toggleInArray('arvores', arv)}
-                  className="font-mono text-center px-1"
-                >
-                  {arv}
-                </Chip>
-              ))}
+          <Section
+            key={id}
+            {...common}
+            onClear={() => set({ arvores: undefined, areas_operacionais: undefined })}
+          >
+            {operationalUnits.length > 0 && (
+              <div className="mb-2.5 pb-2 border-b border-border/40 space-y-1">
+                <span className="text-[10px] font-semibold text-muted-foreground block">
+                  Áreas Operacionais:
+                </span>
+                <div className="flex flex-wrap gap-1">
+                  {operationalUnits.map((u) => (
+                    <Chip
+                      key={u.id}
+                      active={(filters.areas_operacionais || []).includes(u.code)}
+                      onClick={() => toggleInArray('areas_operacionais', u.code)}
+                      className="font-mono text-[10px] px-1.5"
+                      title={u.name}
+                    >
+                      {u.code}
+                    </Chip>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div className="space-y-1">
+              {operationalUnits.length > 0 && (
+                <span className="text-[10px] font-semibold text-muted-foreground block">
+                  Árvores SAP:
+                </span>
+              )}
+              <div className="grid grid-cols-4 gap-1">
+                {ARVORES.map((arv) => (
+                  <Chip
+                    key={arv}
+                    active={(filters.arvores || []).includes(arv)}
+                    onClick={() => toggleInArray('arvores', arv)}
+                    className="font-mono text-center px-1"
+                  >
+                    {arv}
+                  </Chip>
+                ))}
+              </div>
             </div>
           </Section>
         )
@@ -541,6 +576,7 @@ export function SavePresetDialog({
         filter_payload: {
           functional_locations_prefixes: filters.fl_prefixes || [],
           arvores: filters.arvores || [],
+          areas_operacionais: filters.areas_operacionais || [],
           specialties: filters.specialties || [],
           planning_groups: filters.planning_groups || [],
           keywords: filters.q ? [filters.q] : [],

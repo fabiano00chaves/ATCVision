@@ -9,6 +9,7 @@ import type {
   ReportField,
   ReportScope,
   ReportTemplate,
+  SortKey,
 } from '@/api/types'
 import { FilterSidebar } from '@/components/filters/FilterSidebar'
 import { QuickbarPresets } from '@/components/filters/QuickbarPresets'
@@ -58,6 +59,7 @@ export function Reports() {
   const [headerTitle, setHeaderTitle] = useState('ATC Vision — Relatório de Confiabilidade')
   const [scope, setScope] = useState<ReportScope>('relevant_or_analyze')
   const [groupingField, setGroupingField] = useState<GroupingField>('arvore_planta')
+  const [sortKey, setSortKey] = useState<SortKey>('arvore_abertura_asc')
   const [selectedFieldKeys, setSelectedFieldKeys] = useState<string[]>([])
   const [includeComments, setIncludeComments] = useState<boolean>(true)
   const [exportFormat, setExportFormat] = useState<ExportFormat>('pdf')
@@ -162,7 +164,7 @@ export function Reports() {
     include_atc_comments: includeComments,
     format: fmt,
     scope: scope,
-    filters: filtersToReportJson(filters),
+    filters: filtersToReportJson({ ...filters, sort: sortKey }),
     ...(preview ? { preview: true } : {}),
   })
 
@@ -429,6 +431,7 @@ export function Reports() {
                 onChange={(e) => setGroupingField(e.target.value as GroupingField)}
                 className="w-full h-8 rounded-md border bg-background px-2 text-xs font-medium"
               >
+                <option value="area_operacional">Área Operacional</option>
                 <option value="arvore_planta">Árvore de Planta / Linha</option>
                 <option value="posicao_funcional">Posição Funcional</option>
                 <option value="tipo_ocorrencia">Tipo de Ocorrência</option>
@@ -436,6 +439,24 @@ export function Reports() {
                 <option value="especialidade">Especialidade</option>
                 <option value="turno">Turno</option>
                 <option value="none">Sem Agrupamento</option>
+              </select>
+            </div>
+
+            <div className="space-y-1.5 pt-2 border-t">
+              <label className="text-xs font-semibold">Ordenação</label>
+              <select
+                value={sortKey}
+                onChange={(e) => setSortKey(e.target.value as SortKey)}
+                aria-label="Ordenação do Relatório"
+                className="w-full h-8 rounded-md border bg-background px-2 text-xs font-medium"
+              >
+                <option value="arvore_abertura_asc">Árvore de cadastro → Data (crescente)</option>
+                <option value="arvore_asc">Árvore de cadastro → Data (recente primeiro)</option>
+                <option value="data_asc_arvore">Data (crescente) → Árvore de cadastro</option>
+                <option value="data_desc_arvore">Data (recente) → Árvore de cadastro</option>
+                <option value="abertura_desc">Data Abertura (mais recente)</option>
+                <option value="abertura_asc">Data Abertura (mais antiga)</option>
+                <option value="pane_desc">Maior Duração de Pane</option>
               </select>
             </div>
 

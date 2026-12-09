@@ -25,6 +25,7 @@ import {
 import { cn } from '@/lib/utils'
 import { ARVORES } from '@/lib/labels'
 import { FunctionalLocationInput } from './FunctionalLocationInput'
+import { useOperationalUnits } from '@/hooks/useOperationalUnits'
 
 export { ARVORES }
 export const TURNOS = ['Turno A', 'Turno B', 'Turno C', 'Turno D'] as const
@@ -101,6 +102,7 @@ export function DashboardFilterBar({
   totalCount,
   className,
 }: DashboardFilterBarProps) {
+  const operationalUnits = useOperationalUnits()
   const [expanded, setExpanded] = useState(false)
   const [activePeriod, setActivePeriod] = useState<DashboardPeriodPreset>(() => {
     if (filters.start || filters.end) return 'custom'
@@ -187,6 +189,16 @@ export function DashboardFilterBar({
     })
   }
 
+  // Toggle Área Operacional
+  const toggleAreaOperacional = (code: string) => {
+    const cur = filters.areas_operacionais || []
+    const next = cur.includes(code) ? cur.filter((x) => x !== code) : [...cur, code]
+    onChange({
+      ...filters,
+      areas_operacionais: next.length ? next : undefined,
+    })
+  }
+
   // Toggle Turno
   const toggleTurno = (tur: string) => {
     const cur = filters.turnos || []
@@ -217,6 +229,7 @@ export function DashboardFilterBar({
   const activeCount =
     (filters.fl_prefixes?.length || 0) +
     (filters.arvores?.length || 0) +
+    (filters.areas_operacionais?.length || 0) +
     (filters.specialties?.length || 0) +
     (filters.turnos?.length || 0) +
     (filters.planning_groups?.length || 0) +
@@ -466,12 +479,53 @@ export function DashboardFilterBar({
               </p>
             </div>
 
-            {/* Column 2: Plant Trees (Árvores da Planta) */}
+            {/* Column 2: Operational Units & Plant Trees */}
             <div className="bg-card p-2.5 rounded-lg border border-border/50 space-y-2 shadow-2xs">
+              {operationalUnits.length > 0 && (
+                <div className="space-y-1.5 pb-2 border-b border-border/40">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-foreground flex items-center gap-1.5 text-[11px]">
+                      <Layers className="size-3.5 text-primary" />
+                      Área Operacional:
+                    </span>
+                    {filters.areas_operacionais && filters.areas_operacionais.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onChange({ ...filters, areas_operacionais: undefined })}
+                        className="text-[10px] text-muted-foreground hover:text-destructive"
+                      >
+                        Todas
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {operationalUnits.map((u) => {
+                      const active = (filters.areas_operacionais || []).includes(u.code)
+                      return (
+                        <button
+                          key={u.id}
+                          type="button"
+                          onClick={() => toggleAreaOperacional(u.code)}
+                          title={u.name}
+                          className={cn(
+                            'py-0.5 px-2 rounded text-[11px] font-mono border transition-all',
+                            active
+                              ? 'bg-primary/10 border-primary text-primary font-bold'
+                              : 'bg-background hover:bg-muted text-muted-foreground hover:text-foreground border-border'
+                          )}
+                        >
+                          {u.code}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-foreground flex items-center gap-1.5 text-[11px]">
                   <Layers className="size-3.5 text-primary" />
-                  Árvores / Unidades Operacionais:
+                  Árvores da Planta:
                 </span>
                 {filters.arvores && filters.arvores.length > 0 && (
                   <button
@@ -655,6 +709,20 @@ export function DashboardFilterBar({
               <button
                 type="button"
                 onClick={() => toggleSpecialty(esp)}
+                className="text-muted-foreground hover:text-destructive ml-0.5"
+              >
+                <X className="size-2.5" />
+              </button>
+            </Badge>
+          ))}
+
+          {/* Áreas Operacionais */}
+          {filters.areas_operacionais?.map((area) => (
+            <Badge key={area} variant="secondary" className="gap-1 py-0 px-1.5 text-[10px] bg-primary/10 text-primary border-primary/30 font-mono">
+              <span>Área: {area}</span>
+              <button
+                type="button"
+                onClick={() => toggleAreaOperacional(area)}
                 className="text-muted-foreground hover:text-destructive ml-0.5"
               >
                 <X className="size-2.5" />

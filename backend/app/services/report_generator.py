@@ -36,6 +36,7 @@ FIELD_DEFINITIONS = [
     {"key": "posicao_funcional", "label": "Posição Funcional + Descrição Curta", "default": True},
     {"key": "arvore_completa", "label": "Árvore Completa da Posição Funcional", "default": False},
     {"key": "arvore_planta", "label": "Área / Planta (Árvore)", "default": False},
+    {"key": "area_operacional", "label": "Área Operacional", "default": True},
     {"key": "titulo_resumo", "label": "Título e Resumo da Intervenção", "default": True},
     {"key": "descricao_notificacao", "label": "Descrição da Notificação", "default": True},
     {"key": "texto_confirmacao", "label": "Textos das Confirmações", "default": True},
@@ -83,6 +84,7 @@ _PDF_COL_WEIGHTS: Dict[str, float] = {
     "posicao_funcional": 1.85,
     "arvore_completa": 2.0,
     "arvore_planta": 0.9,
+    "area_operacional": 1.05,
     "titulo_resumo": 2.1,
     "descricao_notificacao": 2.6,
     "texto_confirmacao": 2.5,
@@ -113,6 +115,7 @@ _XLSX_WIDTH_BOUNDS: Dict[str, tuple[int, int]] = {
     "posicao_funcional": (24, 38),
     "arvore_completa": (32, 55),
     "arvore_planta": (14, 22),
+    "area_operacional": (16, 28),
     "titulo_resumo": (28, 48),
     "descricao_notificacao": (42, 65),
     "texto_confirmacao": (42, 65),
@@ -233,17 +236,143 @@ def _resolve_fields(selected_fields: Optional[List[str]]) -> List[Dict[str, Any]
     return fields if fields else [f for f in FIELD_DEFINITIONS if f["default"]]
 
 
-def get_grouping_key(occ: Occurrence, grouping_field: Optional[str]) -> str:
+_EPOCH_NAIVE = datetime(1970, 1, 1)
+TREE_SORT_KEYS = frozenset({
+    "arvore_abertura_asc",
+    "arvore_asc",
+    "data_asc_arvore",
+    "data_desc_arvore",
+})
+
+
+def _natural_segments(value: Optional[str]) -> tuple:
+    """Splits an identifier into natural sort tokens with numeric segments compared as integers."""
+    text = (value or "").strip()
+    if not text:
+        return ()
+    tokens = []
+    for part in re.split(r"(\d+)", text):
+        if not part:
+            continue
+        if part.isdigit():
+            tokens.append((0, int(part), part.zfill(12)))
+        else:
+            upper = part.upper()
+            tokens.append((1, upper, upper))
+    return tuple(tokens)
+
+
+def _natural_tree_key(occ: Occurrence) -> tuple:
+    """Hierarchical registered-tree sort key: plant tree first, then natural PF segments."""
+    pf = (occ.posicao_funcional or "").strip()
+    arvore = (occ.arvore_planta or arvore_from_fl(pf) or "").strip()
+    return (
+        0 if arvore else 1,
+        _natural_segments(arvore),
+        0 if pf else 1,
+        _natural_segments(pf),
+    )
+
+
+def _occ_dt_seconds(occ: Occurrence) -> Optional[float]:
+    dt = occ.abertura_timestamp
+    if dt is None and occ.data_abertura is not None:
+        dt = datetime.combine(occ.data_abertura, occ.hora_abertura or datetime.min.time())
+    if dt is None:
+        return None
+    return (dt.replace(tzinfo=None) - _EPOCH_NAIVE).total_seconds()
+
+
+def _occ_date_ordinal(occ: Occurrence) -> Optional[int]:
+    if occ.data_abertura is not None:
+        return occ.data_abertura.toordinal()
+    if occ.abertura_timestamp is not None:
+        return occ.abertura_timestamp.date().toordinal()
+    return None
+
+
+def _occ_time_seconds(occ: Occurrence) -> Optional[float]:
+    t = occ.hora_abertura
+    if t is None and occ.abertura_timestamp is not None:
+        t = occ.abertura_timestamp.time()
+    if t is None:
+        return None
+    return t.hour * 3600 + t.minute * 60 + t.second + t.microsecond / 1_000_000.0
+
+
+def _ordem_asc_key(occ: Occurrence) -> tuple:
+    ordem = (occ.numero_ordem or "").strip()
+    return (0 if ordem else 1, _natural_segments(ordem), occ.id or 0)
+
+
+def _occurrence_sort_key(occ: Occurrence, sort_key: str) -> tuple:
+    if sort_key == "arvore_abertura_asc":
+        sec = _occ_dt_seconds(occ)
+        return (_natural_tree_key(occ), (0, sec) if sec is not None else (1, 0.0), _ordem_asc_key(occ))
+    if sort_key == "arvore_asc":
+        sec = _occ_dt_seconds(occ)
+        return (_natural_tree_key(occ), (0, -sec) if sec is not None else (1, 0.0), _ordem_asc_key(occ))
+    if sort_key == "data_asc_arvore":
+        ord_day = _occ_date_ordinal(occ)
+        sec_day = _occ_time_seconds(occ)
+        return (
+            (0, ord_day) if ord_day is not None else (1, 0),
+            _natural_tree_key(occ),
+            (0, sec_day) if sec_day is not None else (1, 0.0),
+            _ordem_asc_key(occ),
+        )
+    if sort_key == "data_desc_arvore":
+        ord_day = _occ_date_ordinal(occ)
+        sec_day = _occ_time_seconds(occ)
+        return (
+            (0, -ord_day) if ord_day is not None else (1, 0),
+            _natural_tree_key(occ),
+            (0, sec_day) if sec_day is not None else (1, 0.0),
+            _ordem_asc_key(occ),
+        )
+    return ()
+
+
+def get_grouping_key(
+    occ: Occurrence,
+    grouping_field: Optional[str],
+    area_label_map: Optional[Dict[str, str]] = None,
+) -> str:
     """Extracts a human-readable grouping key from an occurrence."""
     if not grouping_field or grouping_field in ("nenhum", "none"):
         return ""
-    if grouping_field in ("arvore_planta", "posicao_funcional"):
+    if grouping_field == "area_operacional":
+        raw = (
+            getattr(occ, "area_operacional", None)
+            or occ.arvore_planta
+            or arvore_from_fl(occ.posicao_funcional)
+            or ""
+        ).strip()
+        if not raw:
+            return "Sem Área"
+        if area_label_map:
+            return area_label_map.get(raw.upper(), raw)
+        return raw
+    if grouping_field == "arvore_planta":
         return (
             occ.arvore_planta
             or arvore_from_fl(occ.posicao_funcional)
             or occ.posicao_funcional
             or "Sem Área"
         ).strip()
+    if grouping_field == "posicao_funcional":
+        pf = (occ.posicao_funcional or "").strip()
+        if not pf:
+            return "Sem Local"
+        raw_desc = (
+            getattr(occ, "posicao_funcional_desc", None)
+            or getattr(occ, "descricao_posicao_funcional", None)
+            or getattr(occ, "descricao_curta_objeto", None)
+            or ""
+        ).strip()
+        if raw_desc:
+            raw_desc = raw_desc.splitlines()[0].strip()
+        return f"{pf} — {raw_desc}" if raw_desc else pf
     if grouping_field in ("tipo", "tipo_ocorrencia"):
         raw_tipo = occ.tipo_ocorrencia or ""
         return TIPO_LABELS.get(raw_tipo, raw_tipo.replace("_", " ") or "Sem Tipo")
@@ -257,14 +386,51 @@ def get_grouping_key(occ: Occurrence, grouping_field: Optional[str]) -> str:
     return str(getattr(occ, grouping_field, "") or "")
 
 
+def _group_sort_key(
+    occ: Occurrence,
+    grouping_field: str,
+    area_order_map: Optional[Dict[str, int]] = None,
+    area_label_map: Optional[Dict[str, str]] = None,
+) -> tuple:
+    if grouping_field == "area_operacional":
+        raw = (
+            getattr(occ, "area_operacional", None)
+            or occ.arvore_planta
+            or arvore_from_fl(occ.posicao_funcional)
+            or ""
+        ).strip().upper()
+        if not raw:
+            return (2, 0, ())
+        if area_order_map and raw in area_order_map:
+            return (0, area_order_map[raw], _natural_segments(raw))
+        return (1, 0, _natural_segments(raw))
+    g_key = get_grouping_key(occ, grouping_field, area_label_map=area_label_map)
+    if grouping_field in ("arvore_planta", "posicao_funcional"):
+        is_missing = 1 if g_key in ("Sem Área", "Sem Local", "") else 0
+        return (is_missing, _natural_segments(g_key))
+    return (0, g_key)
+
+
 def _order_occurrences(
     occurrences: List[Occurrence],
     grouping_field: Optional[str],
+    sort_key: Optional[str] = None,
+    area_order_map: Optional[Dict[str, int]] = None,
+    area_label_map: Optional[Dict[str, str]] = None,
 ) -> List[Occurrence]:
-    """Preserves caller sort order, stably grouping by grouping_key when active."""
+    """Applies tree/date sort order when requested and stably groups by grouping_key when active."""
     ordered = list(occurrences)
+    if sort_key in TREE_SORT_KEYS:
+        ordered.sort(key=lambda o: _occurrence_sort_key(o, sort_key))
     if grouping_field and grouping_field not in ("nenhum", "none"):
-        ordered.sort(key=lambda o: get_grouping_key(o, grouping_field))
+        ordered.sort(
+            key=lambda o: _group_sort_key(
+                o,
+                grouping_field,
+                area_order_map=area_order_map,
+                area_label_map=area_label_map,
+            )
+        )
     return ordered
 
 
@@ -345,6 +511,9 @@ def format_cell_value(occ: Occurrence, field_key: str, include_comments: bool = 
 
     elif field_key == "arvore_planta":
         return occ.arvore_planta or arvore_from_fl(occ.posicao_funcional) or "-"
+
+    elif field_key == "area_operacional":
+        return getattr(occ, "area_operacional", None) or occ.arvore_planta or arvore_from_fl(occ.posicao_funcional) or "-"
 
     elif field_key == "titulo_resumo":
         return occ.titulo or "-"
@@ -662,6 +831,9 @@ def generate_pdf_report(
     include_atc_comments: bool = True,
     grouping_field: str = "arvore_planta",
     tz_name: Optional[str] = None,
+    sort_key: Optional[str] = None,
+    area_order_map: Optional[Dict[str, int]] = None,
+    area_label_map: Optional[Dict[str, str]] = None,
 ) -> bytes:
     buffer = io.BytesIO()
     doc = SimpleDocTemplate(
@@ -798,7 +970,13 @@ def generate_pdf_report(
     story.append(HRFlowable(width="100%", thickness=1.2, color=colors.HexColor("#cbd5e1"), spaceAfter=8))
 
     fields = _resolve_fields(selected_fields)
-    ordered = _order_occurrences(occurrences, grouping_field)
+    ordered = _order_occurrences(
+        occurrences,
+        grouping_field,
+        sort_key=sort_key,
+        area_order_map=area_order_map,
+        area_label_map=area_label_map,
+    )
     has_grouping = bool(grouping_field and grouping_field not in ("nenhum", "none"))
 
     if not ordered:
@@ -837,7 +1015,7 @@ def generate_pdf_report(
             )
             for occ in ordered:
                 if has_grouping:
-                    g_key = get_grouping_key(occ, grouping_field)
+                    g_key = get_grouping_key(occ, grouping_field, area_label_map=area_label_map)
                     if g_key != current_group:
                         current_group = g_key
                         grp_row_idx = len(table_data)
@@ -876,7 +1054,7 @@ def generate_pdf_report(
             current_group = None
             for idx, occ in enumerate(ordered, 1):
                 if has_grouping:
-                    g_key = get_grouping_key(occ, grouping_field)
+                    g_key = get_grouping_key(occ, grouping_field, area_label_map=area_label_map)
                     if g_key != current_group:
                         current_group = g_key
                         grp_banner = Table(
@@ -928,6 +1106,9 @@ def generate_excel_report(
     include_atc_comments: bool = True,
     grouping_field: Optional[str] = None,
     tz_name: Optional[str] = None,
+    sort_key: Optional[str] = None,
+    area_order_map: Optional[Dict[str, int]] = None,
+    area_label_map: Optional[Dict[str, str]] = None,
 ) -> bytes:
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -984,7 +1165,13 @@ def generate_excel_report(
     jump_fill = PatternFill(start_color="FEF3C7", end_color="FEF3C7", fill_type="solid")
     zebra_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
 
-    ordered = _order_occurrences(occurrences, grouping_field)
+    ordered = _order_occurrences(
+        occurrences,
+        grouping_field,
+        sort_key=sort_key,
+        area_order_map=area_order_map,
+        area_label_map=area_label_map,
+    )
     row_safe_texts: List[List[str]] = []
 
     for offset_idx, occ in enumerate(ordered):
@@ -1073,6 +1260,9 @@ def generate_csv_report(
     include_atc_comments: bool = True,
     grouping_field: Optional[str] = None,
     include_bom: bool = True,
+    sort_key: Optional[str] = None,
+    area_order_map: Optional[Dict[str, int]] = None,
+    area_label_map: Optional[Dict[str, str]] = None,
 ) -> str:
     fields = _resolve_fields(selected_fields)
 
@@ -1081,7 +1271,13 @@ def generate_csv_report(
         output.write("\ufeff")
     writer = csv.writer(output, delimiter=";", quoting=csv.QUOTE_MINIMAL)
 
-    ordered = _order_occurrences(occurrences, grouping_field)
+    ordered = _order_occurrences(
+        occurrences,
+        grouping_field,
+        sort_key=sort_key,
+        area_order_map=area_order_map,
+        area_label_map=area_label_map,
+    )
 
     writer.writerow([f["label"] for f in fields])
     for occ in ordered:
@@ -1102,6 +1298,9 @@ def generate_whatsapp_teams_report(
     selected_fields: Optional[List[str]] = None,
     is_markdown: bool = False,
     tz_name: Optional[str] = None,
+    sort_key: Optional[str] = None,
+    area_order_map: Optional[Dict[str, int]] = None,
+    area_label_map: Optional[Dict[str, str]] = None,
 ) -> str:
     now_str = plant_now_naive(tz_name).strftime("%d/%m/%Y %H:%M")
     kpis = compute_report_kpis(list(occurrences))
@@ -1131,7 +1330,13 @@ def generate_whatsapp_teams_report(
             "──────────────────────────────",
         ]
 
-    ordered = _order_occurrences(occurrences, grouping_field)
+    ordered = _order_occurrences(
+        occurrences,
+        grouping_field,
+        sort_key=sort_key,
+        area_order_map=area_order_map,
+        area_label_map=area_label_map,
+    )
     has_grouping = bool(grouping_field and grouping_field not in ("nenhum", "none"))
     use_selected = bool(selected_fields)
     fields = _resolve_fields(selected_fields) if use_selected else []
@@ -1139,7 +1344,7 @@ def generate_whatsapp_teams_report(
     current_group = None
     for idx, occ in enumerate(ordered, 1):
         if has_grouping:
-            g_key = get_grouping_key(occ, grouping_field)
+            g_key = get_grouping_key(occ, grouping_field, area_label_map=area_label_map)
             if g_key != current_group:
                 current_group = g_key
                 if is_markdown:
@@ -1246,13 +1451,22 @@ def generate_html_report(
     include_atc_comments: bool = True,
     grouping_field: Optional[str] = None,
     tz_name: Optional[str] = None,
+    sort_key: Optional[str] = None,
+    area_order_map: Optional[Dict[str, int]] = None,
+    area_label_map: Optional[Dict[str, str]] = None,
 ) -> str:
     fields = _resolve_fields(selected_fields)
     now_str = plant_now_naive(tz_name).strftime("%d/%m/%Y %H:%M")
     kpis = compute_report_kpis(list(occurrences))
     mttr_str = f"{kpis['mttr_min']} min" if kpis["mttr_min"] is not None else "-"
     hh_hours = round(kpis["hh_total_min"] / 60.0, 1)
-    ordered = _order_occurrences(occurrences, grouping_field)
+    ordered = _order_occurrences(
+        occurrences,
+        grouping_field,
+        sort_key=sort_key,
+        area_order_map=area_order_map,
+        area_label_map=area_label_map,
+    )
     has_grouping = bool(grouping_field and grouping_field not in ("nenhum", "none"))
 
     header_covered = {"nota_ordem", "numero_nota", "numero_ordem", "titulo_resumo", "posicao_funcional"}
@@ -1261,13 +1475,13 @@ def generate_html_report(
 
     for idx, occ in enumerate(ordered, 1):
         if has_grouping:
-            g_key = get_grouping_key(occ, grouping_field)
+            g_key = get_grouping_key(occ, grouping_field, area_label_map=area_label_map)
             if g_key != current_group:
                 current_group = g_key
                 cards_html.append(f'<div class="group-banner">Grupo: {html.escape(current_group)}</div>')
 
         pf = occ.posicao_funcional or "Sem Posição Funcional"
-        arv = occ.arvore_planta or arvore_from_fl(occ.posicao_funcional) or ""
+        arv = getattr(occ, "area_operacional", None) or occ.arvore_planta or arvore_from_fl(occ.posicao_funcional) or ""
         pf_label = f"[{arv}] {pf}" if arv else pf
         nota_s = occ.numero_nota or "-"
         ordem_s = occ.numero_ordem or "-"
@@ -1409,11 +1623,20 @@ def generate_json_report(
     include_atc_comments: bool = True,
     grouping_field: Optional[str] = None,
     tz_name: Optional[str] = None,
+    sort_key: Optional[str] = None,
+    area_order_map: Optional[Dict[str, int]] = None,
+    area_label_map: Optional[Dict[str, str]] = None,
 ) -> str:
     fields = _resolve_fields(selected_fields)
     now_str = plant_now_naive(tz_name).isoformat()
     kpis = compute_report_kpis(list(occurrences))
-    ordered = _order_occurrences(occurrences, grouping_field)
+    ordered = _order_occurrences(
+        occurrences,
+        grouping_field,
+        sort_key=sort_key,
+        area_order_map=area_order_map,
+        area_label_map=area_label_map,
+    )
 
     items = []
     for occ in ordered:
@@ -1447,6 +1670,8 @@ def generate_json_report(
                 "operacoes": occ.operacoes or [],
                 "especialidade": occ.especialidade,
                 "arvore_planta": occ.arvore_planta or arvore_from_fl(occ.posicao_funcional),
+                "operational_unit_id": getattr(occ, "operational_unit_id", None),
+                "area_operacional": getattr(occ, "area_operacional", None),
                 "posicao_funcional": occ.posicao_funcional,
                 "descricao_posicao_funcional": occ.descricao_posicao_funcional,
                 "descricao_curta_objeto": occ.descricao_curta_objeto,
@@ -1467,7 +1692,7 @@ def generate_json_report(
                 "flag_relevante": occ.flag_relevante,
                 "flag_analisar": occ.flag_analisar,
                 "flag_destaque_reuniao": bool(getattr(occ, "flag_destaque_reuniao", False)),
-                "group": get_grouping_key(occ, grouping_field) if grouping_field else "",
+                "group": get_grouping_key(occ, grouping_field, area_label_map=area_label_map) if grouping_field else "",
                 "rendered_fields": rendered,
             }
         )

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import csv
 import io
 import json
 from datetime import date, datetime, time
+import fitz
 import openpyxl
 import pytest
 from httpx import AsyncClient
@@ -389,3 +391,260 @@ async def test_dashboards_consistency_and_confirmacao_window_boundary(client: As
     assert r_patch.status_code == 200
     assert r_patch.json()["jump_status"] == "RETIRADO"
     assert r_patch.json()["jump_retirado_em"] is not None
+
+
+def test_natural_tree_and_posicao_funcional_grouping():
+    from app.services.report_generator import _order_occurrences
+
+    occ_2 = Occurrence(
+        unique_sap_key="U-2",
+        tipo_ocorrencia="CORRETIVA",
+        titulo="Item 2",
+        arvore_planta="BOF1",
+        posicao_funcional="BT-ST-BOF1-2-1",
+        descricao_posicao_funcional="Bomba Principal",
+        data_abertura=date(2026, 12, 1),
+        hora_abertura=time(10, 0),
+        abertura_timestamp=datetime(2026, 12, 1, 10, 0),
+        numero_ordem="10",
+    )
+    occ_10_old = Occurrence(
+        unique_sap_key="U-10-OLD",
+        tipo_ocorrencia="CORRETIVA",
+        titulo="Item 10 Old",
+        arvore_planta="BOF1",
+        posicao_funcional="BT-ST-BOF1-10-1",
+        data_abertura=date(2026, 12, 1),
+        hora_abertura=time(8, 0),
+        abertura_timestamp=datetime(2026, 12, 1, 8, 0),
+        numero_ordem="2",
+    )
+    occ_10_new = Occurrence(
+        unique_sap_key="U-10-NEW",
+        tipo_ocorrencia="CORRETIVA",
+        titulo="Item 10 New",
+        arvore_planta="BOF1",
+        posicao_funcional="BT-ST-BOF1-10-1",
+        data_abertura=date(2026, 12, 2),
+        hora_abertura=time(9, 0),
+        abertura_timestamp=datetime(2026, 12, 2, 9, 0),
+        numero_ordem="20",
+    )
+    occ_none = Occurrence(
+        unique_sap_key="U-NONE",
+        tipo_ocorrencia="CORRETIVA",
+        titulo="Sem Local",
+        arvore_planta=None,
+        posicao_funcional=None,
+        data_abertura=date(2026, 12, 1),
+        hora_abertura=time(12, 0),
+        abertura_timestamp=datetime(2026, 12, 1, 12, 0),
+        numero_ordem="30",
+    )
+
+    assert get_grouping_key(occ_2, "arvore_planta") == "BOF1"
+    assert get_grouping_key(occ_2, "posicao_funcional") == "BT-ST-BOF1-2-1 — Bomba Principal"
+    assert get_grouping_key(occ_10_old, "posicao_funcional") == "BT-ST-BOF1-10-1"
+    assert get_grouping_key(occ_none, "posicao_funcional") == "Sem Local"
+
+    unordered = [occ_none, occ_10_new, occ_10_old, occ_2]
+    assert [o.unique_sap_key for o in _order_occurrences(unordered, "nenhum", sort_key="arvore_abertura_asc")] == [
+        "U-2",
+        "U-10-OLD",
+        "U-10-NEW",
+        "U-NONE",
+    ]
+    assert [o.unique_sap_key for o in _order_occurrences(unordered, "nenhum", sort_key="arvore_asc")] == [
+        "U-2",
+        "U-10-NEW",
+        "U-10-OLD",
+        "U-NONE",
+    ]
+    assert [o.unique_sap_key for o in _order_occurrences(unordered, "nenhum", sort_key="data_asc_arvore")] == [
+        "U-2",
+        "U-10-OLD",
+        "U-NONE",
+        "U-10-NEW",
+    ]
+    assert [o.unique_sap_key for o in _order_occurrences(unordered, "nenhum", sort_key="data_desc_arvore")] == [
+        "U-10-NEW",
+        "U-2",
+        "U-10-OLD",
+        "U-NONE",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_all_7_formats_tree_and_date_sorting_parity(client: AsyncClient):
+    async with async_session_factory() as db:
+        rows = [
+            Occurrence(
+                unique_sap_key="TSORT-NOLOC",
+                tipo_ocorrencia="CORRETIVA",
+                numero_nota="910000000006",
+                numero_ordem="105",
+                titulo="TREE-NOLOC",
+                arvore_planta=None,
+                posicao_funcional=None,
+                data_abertura=date(2026, 12, 2),
+                hora_abertura=time(14, 0),
+                abertura_timestamp=datetime(2026, 12, 2, 14, 0),
+            ),
+            Occurrence(
+                unique_sap_key="TSORT-2-10-NEW",
+                tipo_ocorrencia="CORRETIVA",
+                numero_nota="910000000003",
+                numero_ordem="102",
+                titulo="TREE-2-10-NEW",
+                arvore_planta="BOF1",
+                posicao_funcional="BT-ST-BOF1-02-10-1",
+                descricao_posicao_funcional="Motor Central",
+                data_abertura=date(2026, 12, 3),
+                hora_abertura=time(9, 0),
+                abertura_timestamp=datetime(2026, 12, 3, 9, 0),
+            ),
+            Occurrence(
+                unique_sap_key="TSORT-SLM1",
+                tipo_ocorrencia="CORRETIVA",
+                numero_nota="910000000005",
+                numero_ordem="104",
+                titulo="TREE-SLM1",
+                arvore_planta="SLM1",
+                posicao_funcional="BT-ST-SLM1-01-1",
+                data_abertura=date(2026, 12, 1),
+                hora_abertura=time(12, 0),
+                abertura_timestamp=datetime(2026, 12, 1, 12, 0),
+            ),
+            Occurrence(
+                unique_sap_key="TSORT-10-B",
+                tipo_ocorrencia="CORRETIVA",
+                numero_nota="910000000004",
+                numero_ordem="103",
+                titulo="TREE-10-B",
+                arvore_planta="BOF1",
+                posicao_funcional="BT-ST-BOF1-10-1-1",
+                data_abertura=date(2026, 12, 2),
+                hora_abertura=time(7, 0),
+                abertura_timestamp=datetime(2026, 12, 2, 7, 0),
+            ),
+            Occurrence(
+                unique_sap_key="TSORT-2-10-OLD",
+                tipo_ocorrencia="CORRETIVA",
+                numero_nota="910000000002",
+                numero_ordem="101",
+                titulo="TREE-2-10-OLD",
+                arvore_planta="BOF1",
+                posicao_funcional="BT-ST-BOF1-02-10-1",
+                descricao_posicao_funcional="Motor Central",
+                data_abertura=date(2026, 12, 1),
+                hora_abertura=time(8, 0),
+                abertura_timestamp=datetime(2026, 12, 1, 8, 0),
+            ),
+            Occurrence(
+                unique_sap_key="TSORT-2-A",
+                tipo_ocorrencia="CORRETIVA",
+                numero_nota="910000000001",
+                numero_ordem="100",
+                titulo="TREE-2-A",
+                arvore_planta="BOF1",
+                posicao_funcional="BT-ST-BOF1-02-2-1",
+                data_abertura=date(2026, 12, 1),
+                hora_abertura=time(10, 0),
+                abertura_timestamp=datetime(2026, 12, 1, 10, 0),
+            ),
+        ]
+        db.add_all(rows)
+        await db.commit()
+        ids = [r.id for r in rows]
+
+    login_resp = await client.post(
+        "/api/v1/auth/login",
+        json={"email": settings.ADMIN_EMAIL, "password": settings.ADMIN_PASSWORD},
+    )
+    cookies = login_resp.cookies
+    headers = {"X-ATC-Client": "web"}
+
+    expected_orders = {
+        "arvore_abertura_asc": ["TREE-2-A", "TREE-2-10-OLD", "TREE-2-10-NEW", "TREE-10-B", "TREE-SLM1", "TREE-NOLOC"],
+        "arvore_asc": ["TREE-2-A", "TREE-2-10-NEW", "TREE-2-10-OLD", "TREE-10-B", "TREE-SLM1", "TREE-NOLOC"],
+        "data_asc_arvore": ["TREE-2-A", "TREE-2-10-OLD", "TREE-SLM1", "TREE-10-B", "TREE-NOLOC", "TREE-2-10-NEW"],
+        "data_desc_arvore": ["TREE-2-10-NEW", "TREE-10-B", "TREE-NOLOC", "TREE-2-A", "TREE-2-10-OLD", "TREE-SLM1"],
+    }
+
+    def assert_subsequence(haystack: str, markers: list[str], context: str):
+        positions = [haystack.index(m) for m in markers]
+        assert positions == sorted(positions), f"Order mismatch for {context}: {positions}"
+
+    selected_fields = ["nota_ordem", "posicao_funcional", "titulo_resumo", "data_hora_abertura"]
+
+    for sort_key, expected in expected_orders.items():
+        for fmt in ("pdf", "xlsx", "csv", "html", "json", "whatsapp", "markdown"):
+            resp = await client.post(
+                "/api/v1/reports/generate",
+                json={
+                    "format": fmt,
+                    "occurrence_ids": ids,
+                    "filters": {"sort": sort_key},
+                    "selected_fields": selected_fields,
+                    "grouping_field": "nenhum",
+                },
+                cookies=cookies,
+                headers=headers,
+            )
+            assert resp.status_code == 200, f"{fmt}/{sort_key} failed: {resp.text}"
+
+            if fmt == "json":
+                payload = resp.json()
+                got = [item["titulo"] for item in payload["items"]]
+                assert got == expected, f"json/{sort_key}: {got}"
+            elif fmt == "csv":
+                rows_csv = list(csv.reader(io.StringIO(resp.content.decode("utf-8-sig")), delimiter=";"))
+                body_text = "\n".join(" | ".join(r) for r in rows_csv[1:])
+                assert_subsequence(body_text, expected, f"csv/{sort_key}")
+            elif fmt == "xlsx":
+                wb = openpyxl.load_workbook(io.BytesIO(resp.content))
+                ws = wb["Ocorrências"]
+                col_texts = [
+                    " | ".join(str(ws.cell(row=r, column=c).value or "") for c in range(1, len(selected_fields) + 1))
+                    for r in range(4, 4 + len(expected))
+                ]
+                for idx, marker in enumerate(expected):
+                    assert marker in col_texts[idx], f"xlsx/{sort_key} row {idx}: {col_texts[idx]}"
+            elif fmt == "pdf":
+                doc = fitz.open(stream=resp.content, filetype="pdf")
+                pdf_text = "\n".join(page.get_text() for page in doc)
+                assert_subsequence(pdf_text, expected, f"pdf/{sort_key}")
+            elif fmt == "html":
+                assert_subsequence(resp.text, expected, f"html/{sort_key}")
+            else:
+                assert_subsequence(resp.json()["text"], expected, f"{fmt}/{sort_key}")
+
+    # Verify grouping_field="posicao_funcional" outputs distinct PF group banners in natural order
+    for fmt in ("pdf", "html", "whatsapp", "markdown"):
+        resp = await client.post(
+            "/api/v1/reports/generate",
+            json={
+                "format": fmt,
+                "occurrence_ids": ids,
+                "filters": {"sort": "arvore_abertura_asc"},
+                "selected_fields": selected_fields,
+                "grouping_field": "posicao_funcional",
+            },
+            cookies=cookies,
+            headers=headers,
+        )
+        assert resp.status_code == 200
+        text = (
+            "\n".join(p.get_text() for p in fitz.open(stream=resp.content, filetype="pdf"))
+            if fmt == "pdf"
+            else (resp.text if fmt == "html" else resp.json()["text"])
+        )
+        group_markers = [
+            "BT-ST-BOF1-02-2-1",
+            "BT-ST-BOF1-02-10-1 — Motor Central",
+            "BT-ST-BOF1-10-1-1",
+            "BT-ST-SLM1-01-1",
+            "Sem Local",
+        ]
+        assert_subsequence(text, group_markers, f"grouping=posicao_funcional/{fmt}")
+        assert_subsequence(text, ["TREE-2-10-OLD", "TREE-2-10-NEW"], f"grouping=posicao_funcional/{fmt} date tie")

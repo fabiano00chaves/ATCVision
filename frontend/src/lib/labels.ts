@@ -127,6 +127,7 @@ export const FIELD_LABELS: Record<FieldKey, string> = {
 
 export const GROUPING_LABELS: Record<GroupingField, string> = {
   none: 'Sem agrupamento',
+  area_operacional: 'Área Operacional',
   arvore_planta: 'Árvore da planta',
   posicao_funcional: 'Posição funcional',
   tipo_ocorrencia: 'Tipo de ocorrência',

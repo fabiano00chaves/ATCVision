@@ -297,6 +297,15 @@ export function OccurrenceCard({
             </span>
           )}
 
+          {o.area_operacional && (
+            <span
+              className="inline-flex items-center px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30 font-mono text-[10px] font-bold"
+              title={`Área Operacional: ${o.area_operacional}`}
+            >
+              {o.area_operacional}
+            </span>
+          )}
+
           {getTipoBadge(o.tipo_ocorrencia)}
 
           {/* Pane Badge */}

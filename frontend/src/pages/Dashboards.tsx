@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import {
   Bar,
@@ -59,6 +59,8 @@ export function Dashboards() {
   const [failureModes, setFailureModes] = useState<FailureModes | null>(null)
   const [jumpsData, setJumpsData] = useState<Paginated<OccurrenceSummary> | null>(null)
   const [jumpFilter, setJumpFilter] = useState<'ALL' | 'PENDENTE' | 'RETIRADO'>('PENDENTE')
+  const [chartGroupMode, setChartGroupMode] = useState<'area_operacional' | 'arvore'>('area_operacional')
+  const [mttrGroupMode, setMttrGroupMode] = useState<'area_operacional' | 'arvore'>('area_operacional')
   const [loading, setLoading] = useState(true)
   const abortRef = useRef<AbortController | null>(null)
 
@@ -106,6 +108,36 @@ export function Dashboards() {
       toast.error('Erro ao atualizar status do Jump')
     }
   }
+
+  const areaChartData = useMemo(() => {
+    if (chartGroupMode === 'area_operacional' && kpis?.by_area_operacional?.length) {
+      return kpis.by_area_operacional.map((item) => ({
+        label: item.area,
+        count: item.count,
+        pane_min: item.pane_min,
+      }))
+    }
+    return (kpis?.by_arvore || []).map((item) => ({
+      label: item.arvore,
+      count: item.count,
+      pane_min: item.pane_min,
+    }))
+  }, [chartGroupMode, kpis])
+
+  const mttrChartData = useMemo(() => {
+    if (mttrGroupMode === 'area_operacional' && kpis?.mttr_by_area_operacional?.length) {
+      return kpis.mttr_by_area_operacional.map((item) => ({
+        label: item.area,
+        mttr_min: item.mttr_min,
+        count: item.count,
+      }))
+    }
+    return (kpis?.mttr_by_arvore || []).map((item) => ({
+      label: item.arvore,
+      mttr_min: item.mttr_min,
+      count: item.count,
+    }))
+  }, [mttrGroupMode, kpis])
 
   return (
     <div className="flex h-full w-full overflow-hidden bg-background">
@@ -228,18 +260,41 @@ export function Dashboards() {
             </CardContent>
           </Card>
 
-          {/* Árvore de Planta Breakdown */}
+          {/* Área Operacional / Árvore de Planta Breakdown */}
           <Card className="shadow-2xs">
-            <CardHeader className="p-4 pb-2">
+            <CardHeader className="p-4 pb-2 flex flex-row items-center justify-between gap-2 space-y-0">
               <CardTitle className="text-xs font-semibold flex items-center gap-1.5">
-                <Layers className="size-3.5 text-primary" /> Ocorrências &amp; Pane por Linha / Árvore de Planta
+                <Layers className="size-3.5 text-primary" />
+                {chartGroupMode === 'area_operacional' && kpis?.by_area_operacional?.length
+                  ? 'Ocorrências & Pane por Área Operacional'
+                  : 'Ocorrências & Pane por Linha / Árvore SAP'}
               </CardTitle>
+              <div className="flex items-center gap-1 shrink-0">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={chartGroupMode === 'area_operacional' ? 'default' : 'outline'}
+                  onClick={() => setChartGroupMode('area_operacional')}
+                  className="h-6 px-2 text-[10px]"
+                >
+                  Área Operacional
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={chartGroupMode === 'arvore' ? 'default' : 'outline'}
+                  onClick={() => setChartGroupMode('arvore')}
+                  className="h-6 px-2 text-[10px]"
+                >
+                  Árvore SAP
+                </Button>
+              </div>
             </CardHeader>
             <CardContent className="p-4 pt-0 h-64">
               <ResponsiveContainer width="100%" height="100%">
-                <ComposedChart data={kpis?.by_arvore || []} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                <ComposedChart data={areaChartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                  <XAxis dataKey="arvore" tick={{ fontSize: 10 }} />
+                  <XAxis dataKey="label" tick={{ fontSize: 10 }} />
                   <YAxis yAxisId="left" tick={{ fontSize: 10 }} />
                   <YAxis yAxisId="pane" orientation="right" tick={{ fontSize: 10 }} width={38} />
                   <RechartsTooltip />
@@ -303,17 +358,40 @@ export function Dashboards() {
           </Card>
 
           <Card className="shadow-2xs">
-            <CardHeader className="p-4 pb-2">
+            <CardHeader className="p-4 pb-2 flex flex-row items-center justify-between gap-2 space-y-0">
               <CardTitle className="text-xs font-semibold flex items-center gap-1.5">
-                <Clock className="size-3.5 text-sky-500" /> MTTR por Linha / Árvore de Planta (min)
+                <Clock className="size-3.5 text-sky-500" />
+                {mttrGroupMode === 'area_operacional' && kpis?.mttr_by_area_operacional?.length
+                  ? 'MTTR por Área Operacional (min)'
+                  : 'MTTR por Linha / Árvore SAP (min)'}
               </CardTitle>
+              <div className="flex items-center gap-1 shrink-0">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={mttrGroupMode === 'area_operacional' ? 'default' : 'outline'}
+                  onClick={() => setMttrGroupMode('area_operacional')}
+                  className="h-6 px-2 text-[10px]"
+                >
+                  Área Operacional
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={mttrGroupMode === 'arvore' ? 'default' : 'outline'}
+                  onClick={() => setMttrGroupMode('arvore')}
+                  className="h-6 px-2 text-[10px]"
+                >
+                  Árvore SAP
+                </Button>
+              </div>
             </CardHeader>
             <CardContent className="p-4 pt-0 h-56">
-              {kpis?.mttr_by_arvore && kpis.mttr_by_arvore.length > 0 ? (
+              {mttrChartData.length > 0 ? (
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={kpis.mttr_by_arvore} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                  <BarChart data={mttrChartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                    <XAxis dataKey="arvore" tick={{ fontSize: 10 }} />
+                    <XAxis dataKey="label" tick={{ fontSize: 10 }} />
                     <YAxis tick={{ fontSize: 10 }} />
                     <RechartsTooltip />
                     <Bar dataKey="mttr_min" name="MTTR (min)" fill="#38bdf8" radius={[4, 4, 0, 0]} />

@@ -173,6 +173,8 @@ export interface OccurrenceSummary {
   tags_customizadas: string[]
   comment_count: number
   same_location_count?: number
+  area_operacional?: string | null
+  operational_unit_id?: string | null
   snippet: string | null
   document_ids: string[]
   primary_document_id: string | null
@@ -327,6 +329,7 @@ export interface OccurrenceFilters {
   ordem?: string
   fl_prefixes?: string[]
   arvores?: string[]
+  areas_operacionais?: string[]
   fl_desc?: string
   specialties?: Especialidade[]
   turnos?: string[]
@@ -360,6 +363,7 @@ export interface PresetFilterPayload {
   keywords?: string[]
   tipos?: TipoOcorrencia[]
   arvores?: string[]
+  areas_operacionais?: string[]
   turnos?: string[]
   status_atc?: StatusATC[]
   fl_desc?: string
@@ -397,6 +401,13 @@ export interface Kpis {
   by_tipo: { tipo: TipoOcorrencia; count: number }[]
   by_especialidade: { especialidade: Especialidade; count: number }[]
   by_arvore: { arvore: string; count: number; pane_min: number }[]
+  by_area_operacional?: {
+    area: string
+    name?: string | null
+    color?: string | null
+    count: number
+    pane_min: number
+  }[]
   by_turno: { turno: string; count: number }[]
   pane_count: number
   pane_total_min: number
@@ -407,6 +418,13 @@ export interface Kpis {
   hh_total_min: number
   mttr_min: number | null
   mttr_by_arvore: { arvore: string; mttr_min: number | null; count: number }[]
+  mttr_by_area_operacional?: {
+    area: string
+    name?: string | null
+    color?: string | null
+    mttr_min: number | null
+    count: number
+  }[]
   mttr_by_especialidade: { especialidade: Especialidade; mttr_min: number | null; count: number }[]
   by_day: KpiDay[]
 }
@@ -445,6 +463,7 @@ export type JumpFilter = 'PENDENTE' | 'RETIRADO' | 'ALL'
 // ---------- Reports ----------
 export type ExportFormat = 'pdf' | 'xlsx' | 'csv' | 'html' | 'json' | 'whatsapp' | 'markdown'
 export type GroupingField =
+  | 'area_operacional'
   | 'arvore_planta'
   | 'posicao_funcional'
   | 'tipo_ocorrencia'
@@ -456,6 +475,7 @@ export type ReportFieldKey =
   | 'nota_ordem'
   | 'numero_nota'
   | 'numero_ordem'
+  | 'area_operacional'
   | 'posicao_funcional'
   | 'arvore_completa'
   | 'arvore_planta'
@@ -589,6 +609,8 @@ export interface FunctionalLocationNode {
   description: string | null
   custom_label: string | null
   arvore_planta: string | null
+  area_operacional?: string | null
+  operational_unit_color?: string | null
   occurrence_count: number
   total_occurrences: number
   children_count: number
@@ -610,4 +632,75 @@ export interface FunctionalLocationRebuildResult {
   max_depth: number
   message: string
   ok: boolean
+}
+
+// ---------- Operational Units (Áreas Operacionais) ----------
+export type OperationalUnitMatchType = 'prefix' | 'exact'
+
+export interface OperationalUnitRule {
+  id: string
+  operational_unit_id?: string
+  fl_pattern: string
+  match_type: OperationalUnitMatchType
+  priority: number
+  notes?: string | null
+  created_at?: string | null
+}
+
+export interface OperationalUnitRuleInput {
+  fl_pattern: string
+  match_type?: OperationalUnitMatchType
+  priority?: number
+  notes?: string | null
+}
+
+export interface OperationalUnit {
+  id: string
+  code: string
+  name: string
+  description?: string | null
+  color: string
+  sort_order: number
+  is_active: boolean
+  occurrence_count?: number
+  rules: OperationalUnitRule[]
+  created_at?: string | null
+  updated_at?: string | null
+}
+
+export interface OperationalUnitInput {
+  code: string
+  name: string
+  description?: string | null
+  color?: string
+  sort_order?: number
+  is_active?: boolean
+}
+
+export interface OperationalUnitConflict {
+  unit_id: string
+  unit_code: string
+  unit_name: string
+  rule_id: string
+  fl_pattern: string
+  match_type: string
+  overlap_count?: number
+  resolution_note?: string
+}
+
+export interface OperationalUnitPreviewResult {
+  fl_pattern?: string
+  match_type?: string
+  matched_occurrences: number
+  sample_positions: string[]
+  conflicts: OperationalUnitConflict[]
+}
+
+export interface OperationalUnitSyncResult {
+  ok: boolean
+  total_scanned: number
+  assigned_count: number
+  updated_count: number
+  unassigned_count: number
+  message: string
 }

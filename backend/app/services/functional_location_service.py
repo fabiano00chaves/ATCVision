@@ -289,9 +289,14 @@ async def get_tree(
     if not all_nodes:
         return []
 
+    from app.services.operational_unit_service import load_active_unit_rules, resolve_fl_to_unit
+
+    unit_rules = await load_active_unit_rules(db)
+
     # Map nodes to dictionary structures
     node_map: Dict[str, Dict[str, Any]] = {}
     for n in all_nodes:
+        matched_unit = resolve_fl_to_unit(n.full_code, unit_rules) if unit_rules else None
         node_map[n.full_code] = {
             "full_code": n.full_code,
             "parent_code": n.parent_code,
@@ -306,6 +311,8 @@ async def get_tree(
             "first_seen_at": n.first_seen_at,
             "last_seen_at": n.last_seen_at,
             "is_active": n.is_active,
+            "area_operacional": matched_unit.code if matched_unit else None,
+            "operational_unit_color": matched_unit.color if matched_unit else None,
             "children": [],
         }
 

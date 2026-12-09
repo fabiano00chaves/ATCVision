@@ -29,6 +29,7 @@ interface FunctionalLocationTreeViewProps {
   arvorePlantaFilter?: string
   compact?: boolean
   showRebuildAction?: boolean
+  refreshTick?: number
   className?: string
 }
 
@@ -49,6 +50,7 @@ export function FunctionalLocationTreeView({
   arvorePlantaFilter,
   compact = false,
   showRebuildAction = true,
+  refreshTick = 0,
   className,
 }: FunctionalLocationTreeViewProps) {
   const [treeData, setTreeData] = useState<FunctionalLocationNode[]>([])
@@ -104,7 +106,7 @@ export function FunctionalLocationTreeView({
 
   useEffect(() => {
     fetchTree()
-  }, [arvorePlantaFilter])
+  }, [arvorePlantaFilter, refreshTick])
 
   // Debounced search trigger
   useEffect(() => {
@@ -306,8 +308,26 @@ export function FunctionalLocationTreeView({
             )}
           </div>
 
-          {/* Right section: occurrences badge */}
-          <div className="flex items-center gap-2 shrink-0 ml-2">
+          {/* Right section: operational unit badge + occurrences badge */}
+          <div className="flex items-center gap-1.5 shrink-0 ml-2">
+            {node.area_operacional && (
+              <Badge
+                variant="outline"
+                className="text-[9px] px-1.5 py-0 h-4 font-mono font-bold shrink-0"
+                style={
+                  node.operational_unit_color
+                    ? {
+                        borderColor: `${node.operational_unit_color}66`,
+                        backgroundColor: `${node.operational_unit_color}18`,
+                        color: node.operational_unit_color,
+                      }
+                    : undefined
+                }
+                title={`Unidade Operacional vinculada: ${node.area_operacional}`}
+              >
+                [{node.area_operacional}]
+              </Badge>
+            )}
             {node.total_occurrences > 0 && (
               <Badge
                 variant="secondary"

@@ -32,6 +32,7 @@ import {
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { ARVORES } from '@/lib/labels'
+import { useOperationalUnits } from '@/hooks/useOperationalUnits'
 
 interface PresetEditorModalProps {
   open: boolean
@@ -80,8 +81,10 @@ export function PresetEditorModal({
   const [isDefault, setIsDefault] = useState(false)
 
   // Filter Payload states
+  const operationalUnits = useOperationalUnits()
   const [pflist, setPflist] = useState<string[]>([])
   const [arvores, setArvores] = useState<string[]>([])
+  const [areasOperacionais, setAreasOperacionais] = useState<string[]>([])
   const [specialties, setSpecialties] = useState<Especialidade[]>([])
   const [onlyPane, setOnlyPane] = useState(false)
   const [onlyJump, setOnlyJump] = useState(false)
@@ -102,6 +105,7 @@ export function PresetEditorModal({
         const payload = presetToEdit.filter_payload || {}
         setPflist(payload.functional_locations_prefixes || [])
         setArvores(payload.arvores || [])
+        setAreasOperacionais(payload.areas_operacionais || [])
         setSpecialties(payload.specialties || [])
         setOnlyPane(!!payload.only_pane)
         setOnlyJump(!!payload.only_jump)
@@ -116,6 +120,7 @@ export function PresetEditorModal({
         setIsDefault(false)
         setPflist([])
         setArvores([])
+        setAreasOperacionais([])
         setSpecialties([])
         setOnlyPane(false)
         setOnlyJump(false)
@@ -128,6 +133,12 @@ export function PresetEditorModal({
   const toggleArvore = (arv: string) => {
     setArvores((prev) =>
       prev.includes(arv) ? prev.filter((a) => a !== arv) : [...prev, arv]
+    )
+  }
+
+  const toggleAreaOperacional = (code: string) => {
+    setAreasOperacionais((prev) =>
+      prev.includes(code) ? prev.filter((a) => a !== code) : [...prev, code]
     )
   }
 
@@ -155,6 +166,7 @@ export function PresetEditorModal({
       filter_payload: {
         functional_locations_prefixes: pflist,
         arvores,
+        areas_operacionais: areasOperacionais,
         specialties,
         only_pane: onlyPane,
         only_jump: onlyJump,
@@ -292,6 +304,35 @@ export function PresetEditorModal({
 
           {/* Árvores e Especialidade */}
           <div className="p-3 rounded-lg border bg-card space-y-3 text-xs">
+            {operationalUnits.length > 0 && (
+              <div>
+                <label className="font-semibold text-[11px] block text-foreground mb-1.5">
+                  Áreas Operacionais:
+                </label>
+                <div className="flex flex-wrap gap-1">
+                  {operationalUnits.map((u) => {
+                    const active = areasOperacionais.includes(u.code)
+                    return (
+                      <button
+                        key={u.id}
+                        type="button"
+                        onClick={() => toggleAreaOperacional(u.code)}
+                        title={u.name}
+                        className={cn(
+                          'px-2 py-0.5 rounded text-[11px] font-mono border transition-all',
+                          active
+                            ? 'bg-primary text-primary-foreground border-primary font-bold shadow-2xs'
+                            : 'bg-background hover:bg-muted text-muted-foreground border-border'
+                        )}
+                      >
+                        {u.code}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Árvores de Ativos */}
             <div>
               <label className="font-semibold text-[11px] block text-foreground mb-1.5">

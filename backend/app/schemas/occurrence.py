@@ -113,6 +113,8 @@ class OccurrenceSummaryOut(BaseModel):
     especialidade: str
     posicao_funcional: Optional[str] = None
     arvore_planta: Optional[str] = None
+    operational_unit_id: Optional[str] = None
+    area_operacional: Optional[str] = None
     descricao_posicao_funcional: Optional[str] = None
     descricao_curta_objeto: Optional[str] = None
 

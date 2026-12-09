@@ -25,6 +25,7 @@ import {
   Copy,
   FolderSync,
   KeyRound,
+  Layers,
   Pencil,
   Plus,
   Save,
@@ -35,10 +36,13 @@ import {
   Webhook as WebhookIcon,
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { cn } from '@/lib/utils'
 import { PresetEditorModal } from '@/components/presets/PresetEditorModal'
+import { OperationalUnitsManager } from '@/components/operational-units/OperationalUnitsManager'
 
 export function Settings() {
   const { user } = useAuth()
+  const [activeTab, setActiveTab] = useState<'general' | 'units'>('general')
   const [settingsData, setSettingsData] = useState<SystemSettingsType | null>(null)
   const [presets, setPresets] = useState<Preset[]>([])
   const [tokens, setTokens] = useState<ApiTokenItem[]>([])
@@ -178,23 +182,52 @@ export function Settings() {
 
   return (
     <div className="flex flex-col h-full w-full overflow-hidden bg-background">
-      <div className="bg-card border-b p-3 flex items-center justify-between shrink-0 shadow-2xs">
+      <div className="bg-card border-b p-3 flex flex-wrap items-center justify-between gap-2 shrink-0 shadow-2xs">
         <div>
           <h1 className="text-sm font-bold flex items-center gap-2">
             <SettingsIcon className="size-4 text-primary" />
             Configurações e Parâmetros Operacionais
           </h1>
           <p className="text-[11px] text-muted-foreground">
-            Ajustes da rotina matinal, pasta de monitoramento, OCR, tokens de API e filtros salvos
+            Ajustes da rotina matinal, unidades operacionais, OCR, tokens de API e filtros salvos
           </p>
         </div>
 
-        <Button size="sm" onClick={handleSaveSettings}>
-          <Save className="size-3.5 mr-1.5" /> Salvar Preferências
-        </Button>
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-1 bg-muted/60 p-0.5 rounded-md border border-border/50">
+            <Button
+              type="button"
+              size="xs"
+              variant={activeTab === 'general' ? 'default' : 'ghost'}
+              onClick={() => setActiveTab('general')}
+              className="h-7 text-xs gap-1"
+            >
+              <SettingsIcon className="size-3.5" /> Geral &amp; Presets
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={activeTab === 'units' ? 'default' : 'ghost'}
+              onClick={() => setActiveTab('units')}
+              className="h-7 text-xs gap-1"
+            >
+              <Layers className="size-3.5" /> Unidades Operacionais (Áreas)
+            </Button>
+          </div>
+
+          {activeTab === 'general' && (
+            <Button size="sm" onClick={handleSaveSettings}>
+              <Save className="size-3.5 mr-1.5" /> Salvar Preferências
+            </Button>
+          )}
+        </div>
       </div>
 
       <div className="flex-1 overflow-y-auto p-4 space-y-6 max-w-5xl mx-auto w-full">
+        {activeTab === 'units' ? (
+          <OperationalUnitsManager />
+        ) : (
+          <>
         {/* System Settings Section */}
         <Card className="shadow-2xs p-4 space-y-4">
           <CardTitle className="text-xs font-semibold flex items-center gap-1.5">
@@ -495,6 +528,8 @@ export function Settings() {
               )}
             </div>
           </Card>
+        )}
+          </>
         )}
       </div>
 

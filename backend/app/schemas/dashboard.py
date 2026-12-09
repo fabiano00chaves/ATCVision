@@ -35,6 +35,7 @@ class KpisOut(BaseModel):
     by_tipo: List[Dict[str, Any]]
     by_especialidade: List[Dict[str, Any]]
     by_arvore: List[Dict[str, Any]]
+    by_area_operacional: List[Dict[str, Any]] = []
     by_turno: List[Dict[str, Any]]
     pane_count: int
     pane_total_min: float
@@ -45,6 +46,7 @@ class KpisOut(BaseModel):
     hh_total_min: int
     mttr_min: Optional[float] = None
     mttr_by_arvore: List[Dict[str, Any]] = []
+    mttr_by_area_operacional: List[Dict[str, Any]] = []
     mttr_by_especialidade: List[Dict[str, Any]] = []
     by_day: List[DayBreakdown] = []
 

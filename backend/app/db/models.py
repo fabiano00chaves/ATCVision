@@ -93,6 +93,10 @@ class Occurrence(Base):
     especialidade: Mapped[str] = mapped_column(String(32), index=True, default="OUTRA", nullable=False)
     posicao_funcional: Mapped[Optional[str]] = mapped_column(String(128), index=True, nullable=True)
     arvore_planta: Mapped[Optional[str]] = mapped_column(String(32), index=True, nullable=True)
+    operational_unit_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("operational_units.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    area_operacional: Mapped[Optional[str]] = mapped_column(String(64), index=True, nullable=True)
     descricao_posicao_funcional: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     descricao_curta_objeto: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
 
@@ -296,4 +300,41 @@ class FunctionalLocation(Base):
         Index("idx_fl_parent_segment", "parent_code", "segment_code"),
         Index("idx_fl_planta_level", "arvore_planta", "level"),
     )
+
+
+class OperationalUnit(Base):
+    __tablename__ = "operational_units"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    code: Mapped[str] = mapped_column(String(32), unique=True, index=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    color: Mapped[str] = mapped_column(String(16), default="#0ea5e9", nullable=False)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+    rules: Mapped[List[OperationalUnitRule]] = relationship(
+        "OperationalUnitRule",
+        back_populates="unit",
+        cascade="all, delete-orphan",
+        order_by="OperationalUnitRule.priority.desc()",
+    )
+
+
+class OperationalUnitRule(Base):
+    __tablename__ = "operational_unit_rules"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    operational_unit_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("operational_units.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    fl_pattern: Mapped[str] = mapped_column(String(128), index=True, nullable=False)
+    match_type: Mapped[str] = mapped_column(String(16), default="prefix", nullable=False)
+    priority: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    notes: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    unit: Mapped[OperationalUnit] = relationship("OperationalUnit", back_populates="rules")
 

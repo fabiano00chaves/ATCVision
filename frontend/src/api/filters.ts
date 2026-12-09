@@ -6,6 +6,7 @@ const ARRAY_KEYS = [
   'document_ids',
   'fl_prefixes',
   'arvores',
+  'areas_operacionais',
   'specialties',
   'turnos',
   'planning_groups',
@@ -133,6 +134,7 @@ export const EMPTY_PRESET_PAYLOAD: PresetFilterPayload = {
 /** Extended payload: contract keys + optional extras (arvores/turnos/status_atc/fl_desc). */
 export type ExtendedPresetPayload = PresetFilterPayload & {
   arvores?: string[]
+  areas_operacionais?: string[]
   turnos?: string[]
   status_atc?: string[]
   fl_desc?: string
@@ -152,6 +154,7 @@ export function presetPayloadFromFilters(f: OccurrenceFilters): ExtendedPresetPa
     only_analyze: !!f.only_analyze,
   }
   if (f.arvores?.length) p.arvores = f.arvores
+  if (f.areas_operacionais?.length) p.areas_operacionais = f.areas_operacionais
   if (f.turnos?.length) p.turnos = f.turnos
   if (f.status_atc?.length) p.status_atc = f.status_atc
   if (f.fl_desc) p.fl_desc = f.fl_desc
