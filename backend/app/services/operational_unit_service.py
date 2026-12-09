@@ -218,6 +218,10 @@ async def sync_occurrences_operational_units(
             occ.operational_unit_id = target_id
             occ.area_operacional = target_code
             updated_count += 1
+        if (occ.teve_pane or (occ.duracao_pane_min or 0.0) > 0.0) and not occ.flag_relevante:
+            occ.teve_pane = True
+            occ.flag_relevante = True
+            updated_count += 1
 
     await db.flush()
     if commit:

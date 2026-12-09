@@ -6,6 +6,7 @@ import io
 import json
 import math
 import re
+import unicodedata
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
@@ -69,6 +70,42 @@ STATUS_ATC_LABELS: Dict[str, str] = {
     "JUMP_ATIVO": "Jump Ativo",
     "CONCLUIDO": "Concluído",
 }
+
+SPECIALTY_LABELS: Dict[str, str] = {
+    "ELETRICA": "ELÉTRICA",
+    "MECANICA": "MECÂNICA",
+    "INSTRUMENTACAO": "INSTRUMENTAÇÃO",
+    "AUTOMACAO": "AUTOMAÇÃO",
+    "UTILIDADES": "UTILIDADES",
+    "CIVIL": "CIVIL",
+    "LUBRIFICACAO": "LUBRIFICAÇÃO",
+    "CALDEIRARIA": "CALDEIRARIA",
+    "OUTRA": "OUTRA",
+}
+
+_WINANSI_CHAR_MAP: Dict[str, str] = {
+    "\u2192": "->",
+    "\u2190": "<-",
+    "\u2194": "<->",
+    "\u2265": ">=",
+    "\u2264": "<=",
+    "\u2260": "!=",
+    "\u2248": "~",
+    "\u2500": "-",
+    "\u2501": "-",
+    "\u2502": "|",
+    "\u25aa": "-",
+    "\u25b8": ">",
+    "\u25ba": ">",
+    "\u25cf": "-",
+    "\u25cb": "-",
+    "\u25e6": "-",
+    "\u2714": "[OK]",
+    "\u2705": "[OK]",
+    "\u274c": "X",
+    "\u2716": "X",
+}
+_INVISIBLE_UNICODE_RE = re.compile(r"[\ufe0e\ufe0f\u200b-\u200f\u2060\ufeff]")
 
 _NARRATIVE_FIELD_KEYS = {
     "descricao_notificacao",
@@ -138,20 +175,56 @@ def _clean_turno_label(raw: Optional[str]) -> str:
     return _TURNO_DUP_RE.sub("Turno ", raw.strip())
 
 
+def _format_specialty(raw: Optional[str]) -> str:
+    clean = (raw or "").strip().upper()
+    if not clean:
+        return "OUTRA"
+    return SPECIALTY_LABELS.get(clean, clean)
+
+
+def _pf_description(occ: Occurrence, fl_desc_map: Optional[Dict[str, str]] = None) -> str:
+    """Resolves functional location description from occurrence fields or FunctionalLocation fallback."""
+    desc = (
+        getattr(occ, "descricao_curta_objeto", None)
+        or getattr(occ, "descricao_posicao_funcional", None)
+        or ""
+    ).strip()
+    if not desc and fl_desc_map and getattr(occ, "posicao_funcional", None):
+        desc = (fl_desc_map.get(occ.posicao_funcional.strip().upper()) or "").strip()
+    if desc:
+        desc = desc.splitlines()[0].strip()
+    return desc
+
+
 def _winansi_safe(text: str) -> str:
-    """Replaces characters outside WinAnsi/cp1252 so ReportLab Type1 Helvetica never renders garbage glyphs."""
+    """Normalizes/strips characters outside WinAnsi/cp1252 so ReportLab Type1 Helvetica never renders '?'."""
     if not text:
         return text
+    cleaned = _INVISIBLE_UNICODE_RE.sub("", text)
     out: List[str] = []
-    for ch in text:
+    for ch in cleaned:
+        mapped = _WINANSI_CHAR_MAP.get(ch)
+        if mapped is not None:
+            out.append(mapped)
+            continue
         try:
             ch.encode("cp1252")
             out.append(ch)
+            continue
         except UnicodeEncodeError:
-            if ord(ch) > 0xFFFF:
-                continue
-            out.append("?")
-    return "".join(out)
+            pass
+        if ord(ch) > 0xFFFF or unicodedata.category(ch) in ("So", "Sk", "Sm", "Cf"):
+            continue
+        nfkd = unicodedata.normalize("NFKD", ch)
+        ascii_fb = "".join(
+            c for c in nfkd if not unicodedata.combining(c) and ord(c) < 128
+        )
+        if ascii_fb:
+            out.append(ascii_fb)
+    joined = "".join(out)
+    if "\n" in joined:
+        return "\n".join(re.sub(r"[ \t]{2,}", " ", ln).strip() for ln in joined.splitlines())
+    return re.sub(r"[ \t]{2,}", " ", joined).strip()
 
 
 def _effective_pane_minutes(occ: Occurrence) -> float:
@@ -338,6 +411,7 @@ def get_grouping_key(
     occ: Occurrence,
     grouping_field: Optional[str],
     area_label_map: Optional[Dict[str, str]] = None,
+    fl_desc_map: Optional[Dict[str, str]] = None,
 ) -> str:
     """Extracts a human-readable grouping key from an occurrence."""
     if not grouping_field or grouping_field in ("nenhum", "none"):
@@ -367,8 +441,7 @@ def get_grouping_key(
             return "Sem Local"
         raw_desc = (
             getattr(occ, "posicao_funcional_desc", None)
-            or getattr(occ, "descricao_posicao_funcional", None)
-            or getattr(occ, "descricao_curta_objeto", None)
+            or _pf_description(occ, fl_desc_map=fl_desc_map)
             or ""
         ).strip()
         if raw_desc:
@@ -378,7 +451,7 @@ def get_grouping_key(
         raw_tipo = occ.tipo_ocorrencia or ""
         return TIPO_LABELS.get(raw_tipo, raw_tipo.replace("_", " ") or "Sem Tipo")
     if grouping_field == "especialidade":
-        return occ.especialidade or "OUTRA"
+        return _format_specialty(occ.especialidade)
     if grouping_field == "status_atc":
         raw_status = occ.status_atc or ""
         return STATUS_ATC_LABELS.get(raw_status, raw_status or "Sem Status")
@@ -392,6 +465,7 @@ def _group_sort_key(
     grouping_field: str,
     area_order_map: Optional[Dict[str, int]] = None,
     area_label_map: Optional[Dict[str, str]] = None,
+    fl_desc_map: Optional[Dict[str, str]] = None,
 ) -> tuple:
     if grouping_field == "area_operacional":
         raw = (
@@ -405,7 +479,12 @@ def _group_sort_key(
         if area_order_map and raw in area_order_map:
             return (0, area_order_map[raw], _natural_segments(raw))
         return (1, 0, _natural_segments(raw))
-    g_key = get_grouping_key(occ, grouping_field, area_label_map=area_label_map)
+    g_key = get_grouping_key(
+        occ,
+        grouping_field,
+        area_label_map=area_label_map,
+        fl_desc_map=fl_desc_map,
+    )
     if grouping_field in ("arvore_planta", "posicao_funcional"):
         is_missing = 1 if g_key in ("Sem Área", "Sem Local", "") else 0
         return (is_missing, _natural_segments(g_key))
@@ -418,6 +497,7 @@ def _order_occurrences(
     sort_key: Optional[str] = None,
     area_order_map: Optional[Dict[str, int]] = None,
     area_label_map: Optional[Dict[str, str]] = None,
+    fl_desc_map: Optional[Dict[str, str]] = None,
 ) -> List[Occurrence]:
     """Applies tree/date sort order when requested and stably groups by grouping_key when active."""
     ordered = list(occurrences)
@@ -430,6 +510,7 @@ def _order_occurrences(
                 grouping_field,
                 area_order_map=area_order_map,
                 area_label_map=area_label_map,
+                fl_desc_map=fl_desc_map,
             )
         )
     return ordered
@@ -481,7 +562,12 @@ def _confirmation_details_text(occ: Occurrence) -> str:
     return "\n\n".join(parts) if parts else "-"
 
 
-def format_cell_value(occ: Occurrence, field_key: str, include_comments: bool = True) -> str:
+def format_cell_value(
+    occ: Occurrence,
+    field_key: str,
+    include_comments: bool = True,
+    fl_desc_map: Optional[Dict[str, str]] = None,
+) -> str:
     if field_key == "nota_ordem":
         nota = occ.numero_nota or "-"
         ordem = occ.numero_ordem or "-"
@@ -494,14 +580,16 @@ def format_cell_value(occ: Occurrence, field_key: str, include_comments: bool = 
         return occ.numero_ordem or "-"
 
     elif field_key == "posicao_funcional":
-        pf = occ.posicao_funcional or "-"
-        desc = (occ.descricao_curta_objeto or occ.descricao_posicao_funcional or "").strip()
-        return f"{pf}\n{desc}" if desc else pf
+        pf = (occ.posicao_funcional or "").strip()
+        if not pf:
+            return "-"
+        desc = _pf_description(occ, fl_desc_map=fl_desc_map)
+        return f"{pf} — {desc}" if desc else pf
 
     elif field_key == "arvore_completa":
         pf = occ.posicao_funcional or ""
         arv = occ.arvore_planta or arvore_from_fl(pf) or ""
-        desc = (occ.descricao_posicao_funcional or occ.descricao_curta_objeto or "").strip()
+        desc = _pf_description(occ, fl_desc_map=fl_desc_map)
         if not pf and not arv:
             return "-"
         parts = [p.strip() for p in pf.split("-") if p.strip()] if pf else []
@@ -527,8 +615,9 @@ def format_cell_value(occ: Occurrence, field_key: str, include_comments: bool = 
 
     elif field_key == "pane":
         if occ.teve_pane:
-            dur = _effective_pane_minutes(occ)
-            return f"SIM ({int(round(dur))} min)"
+            dur = int(round(_effective_pane_minutes(occ)))
+            esp = _format_specialty(occ.especialidade)
+            return f"SIM — PANE (Perda de Produção) ({dur} min) [{esp}]"
         return "NÃO"
 
     elif field_key == "jump":
@@ -594,7 +683,7 @@ def format_cell_value(occ: Occurrence, field_key: str, include_comments: bool = 
         return TIPO_LABELS.get(raw_tipo, raw_tipo.replace("_", " ") or "-")
 
     elif field_key == "especialidade":
-        return occ.especialidade or "OUTRA"
+        return _format_specialty(occ.especialidade)
 
     elif field_key == "equipamento":
         code = (occ.equipamento_codigo or "").strip()
@@ -715,6 +804,7 @@ def _bucket_grouped_occurrences(
     ordered: List[Occurrence],
     grouping_field: Optional[str],
     area_label_map: Optional[Dict[str, str]] = None,
+    fl_desc_map: Optional[Dict[str, str]] = None,
 ) -> List[tuple[str, List[Occurrence]]]:
     """Partitions already-ordered occurrences into consecutive (group_key, items) buckets."""
     has_grouping = bool(grouping_field and grouping_field not in ("nenhum", "none"))
@@ -724,7 +814,12 @@ def _bucket_grouped_occurrences(
     current_key: Optional[str] = None
     current_items: List[Occurrence] = []
     for occ in ordered:
-        g_key = get_grouping_key(occ, grouping_field, area_label_map=area_label_map)
+        g_key = get_grouping_key(
+            occ,
+            grouping_field,
+            area_label_map=area_label_map,
+            fl_desc_map=fl_desc_map,
+        )
         if g_key != current_key:
             if current_items:
                 buckets.append((current_key or "", current_items))
@@ -746,15 +841,17 @@ def _build_pdf_card(
     styles: Dict[str, ParagraphStyle],
     grid_cols: int = 3,
     hide_empty_fields: bool = False,
+    fl_desc_map: Optional[Dict[str, str]] = None,
 ) -> Table:
     """Renders an occurrence as a structured, readable dossier card without cramped columns."""
-    field_keys = {f["key"] for f in fields}
     ncols = 2 if grid_cols == 2 else 3
 
-    # Header left: index, PF, Nota/Ordem
-    pf = occ.posicao_funcional or "Sem Posição Funcional"
+    # Header left: index, PF + description, Nota/Ordem
+    pf = (occ.posicao_funcional or "").strip() or "Sem Posição Funcional"
+    pf_desc = _pf_description(occ, fl_desc_map=fl_desc_map)
     arv = getattr(occ, "area_operacional", None) or occ.arvore_planta or arvore_from_fl(occ.posicao_funcional) or ""
-    pf_badge = f"[{arv}] {pf}" if arv else pf
+    pf_code_with_desc = f"{pf} — {pf_desc}" if (occ.posicao_funcional and pf_desc) else pf
+    pf_badge = f"[{arv}] {pf_code_with_desc}" if arv else pf_code_with_desc
     num_parts = []
     if occ.numero_nota:
         num_parts.append(f"Nota: {occ.numero_nota}")
@@ -768,10 +865,13 @@ def _build_pdf_card(
         styles["card_hdr"],
     )
 
-    # Header right: status badges
+    # Header right: status badges + ALWAYS show specialty
+    esp_label = _format_specialty(occ.especialidade)
     badges: List[str] = []
     if occ.teve_pane:
-        badges.append(f"<font color='#dc2626'><b>PANE ({int(round(_effective_pane_minutes(occ)))}m)</b></font>")
+        badges.append(
+            f"<font color='#dc2626'><b>PANE (Perda de Produção) &middot; {int(round(_effective_pane_minutes(occ)))} min</b></font>"
+        )
     if occ.tem_jump_force:
         jst = occ.jump_status or "PENDENTE"
         badges.append(f"<font color='#b45309'><b>JUMP [{html.escape(_winansi_safe(jst))}]</b></font>")
@@ -781,8 +881,9 @@ def _build_pdf_card(
         badges.append("<font color='#047857'><b>RELEVANTE</b></font>")
     if occ.flag_analisar:
         badges.append("<font color='#6d28d9'><b>ANALISAR</b></font>")
+    badges.append(f"<font color='#1e293b'><b>[{html.escape(_winansi_safe(esp_label))}]</b></font>")
 
-    hdr_right = Paragraph(" &nbsp;|&nbsp; ".join(badges) if badges else html.escape(_winansi_safe(occ.especialidade or "")), styles["card_hdr_right"])
+    hdr_right = Paragraph(" &nbsp;|&nbsp; ".join(badges), styles["card_hdr_right"])
 
     col_w = available_width / float(ncols)
     if ncols == 2:
@@ -804,13 +905,9 @@ def _build_pdf_card(
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
     ])
 
-    # Row 1: Title + optional short PF description
+    # Row 1: Title
     title_str = html.escape(_winansi_safe(occ.titulo or "(sem título)"))
-    pf_desc = (occ.descricao_curta_objeto or occ.descricao_posicao_funcional or "").strip()
-    if pf_desc and "posicao_funcional" in field_keys:
-        title_html = f"<b>{title_str}</b><br/><font size='7.5' color='#475569'>{html.escape(_winansi_safe(pf_desc))}</font>"
-    else:
-        title_html = f"<b>{title_str}</b>"
+    title_html = f"<b>{title_str}</b>"
     rows.append([Paragraph(title_html, styles["card_title"])] + [""] * last_col)
     t_styles.append(("SPAN", (0, 1), (last_col, 1)))
     t_styles.append(("LINEBELOW", (0, 1), (last_col, 1), 0.4, colors.HexColor("#e2e8f0")))
@@ -823,7 +920,9 @@ def _build_pdf_card(
         fk = f["key"]
         if fk in header_covered:
             continue
-        val = format_cell_value(occ, fk, include_comments=include_atc_comments)
+        val = format_cell_value(
+            occ, fk, include_comments=include_atc_comments, fl_desc_map=fl_desc_map
+        )
         is_empty_val = (val or "").strip() in ("-", "")
         if fk in _NARRATIVE_FIELD_KEYS or (fk == "jump" and occ.tem_jump_force and (occ.detalhe_jump_tarefas or "").strip()):
             if hide_empty_fields and is_empty_val:
@@ -853,7 +952,9 @@ def _build_pdf_card(
 
     for f in narrative_fields:
         fk = f["key"]
-        val = format_cell_value(occ, fk, include_comments=include_atc_comments)
+        val = format_cell_value(
+            occ, fk, include_comments=include_atc_comments, fl_desc_map=fl_desc_map
+        )
         if val == "-" and fk in ("comentarios_atc", "descricoes_longas") and not include_atc_comments:
             continue
         if hide_empty_fields and (val or "").strip() in ("-", ""):
@@ -895,6 +996,7 @@ def generate_pdf_report(
     show_kpis: bool = True,
     hide_empty_fields: bool = False,
     subtitle: Optional[str] = None,
+    fl_desc_map: Optional[Dict[str, str]] = None,
 ) -> bytes:
     buffer = io.BytesIO()
     is_portrait = (orientation or "landscape").strip().lower() == "portrait"
@@ -1060,9 +1162,15 @@ def generate_pdf_report(
         sort_key=sort_key,
         area_order_map=area_order_map,
         area_label_map=area_label_map,
+        fl_desc_map=fl_desc_map,
     )
     has_grouping = bool(grouping_field and grouping_field not in ("nenhum", "none"))
-    group_buckets = _bucket_grouped_occurrences(ordered, grouping_field, area_label_map=area_label_map)
+    group_buckets = _bucket_grouped_occurrences(
+        ordered,
+        grouping_field,
+        area_label_map=area_label_map,
+        fl_desc_map=fl_desc_map,
+    )
 
     if not ordered:
         empty_tbl = Table(
@@ -1139,7 +1247,14 @@ def generate_pdf_report(
             def _build_occ_row(occ: Occurrence) -> List[Paragraph]:
                 row = []
                 for f in fields:
-                    val = _winansi_safe(format_cell_value(occ, f["key"], include_comments=include_atc_comments))
+                    val = _winansi_safe(
+                        format_cell_value(
+                            occ,
+                            f["key"],
+                            include_comments=include_atc_comments,
+                            fl_desc_map=fl_desc_map,
+                        )
+                    )
                     esc_val = html.escape(val).replace("\n", "<br/>")
                     if f["key"] == "pane" and occ.teve_pane:
                         p_text = f"<font color='#dc2626'><b>{esc_val}</b></font>"
@@ -1200,6 +1315,7 @@ def generate_pdf_report(
                         card_styles,
                         grid_cols=grid_cols,
                         hide_empty_fields=hide_empty_fields,
+                        fl_desc_map=fl_desc_map,
                     )
                     story.append(card)
                     story.append(Spacer(1, 7))
@@ -1237,6 +1353,7 @@ def generate_excel_report(
     orientation: str = "landscape",
     show_kpis: bool = True,
     subtitle: Optional[str] = None,
+    fl_desc_map: Optional[Dict[str, str]] = None,
 ) -> bytes:
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -1307,6 +1424,7 @@ def generate_excel_report(
         sort_key=sort_key,
         area_order_map=area_order_map,
         area_label_map=area_label_map,
+        fl_desc_map=fl_desc_map,
     )
     row_safe_texts: List[List[str]] = []
 
@@ -1314,7 +1432,9 @@ def generate_excel_report(
         row_idx = header_row + 1 + offset_idx
         row_vals: List[str] = []
         for col_idx, f in enumerate(fields, 1):
-            val = format_cell_value(occ, f["key"], include_comments=include_atc_comments)
+            val = format_cell_value(
+                occ, f["key"], include_comments=include_atc_comments, fl_desc_map=fl_desc_map
+            )
             safe_val = sanitize_excel_cell(val)
             row_vals.append(str(safe_val or ""))
             cell = ws.cell(row=row_idx, column=col_idx, value=safe_val)
@@ -1399,6 +1519,7 @@ def generate_csv_report(
     sort_key: Optional[str] = None,
     area_order_map: Optional[Dict[str, int]] = None,
     area_label_map: Optional[Dict[str, str]] = None,
+    fl_desc_map: Optional[Dict[str, str]] = None,
 ) -> str:
     fields = _resolve_fields(selected_fields)
 
@@ -1413,12 +1534,19 @@ def generate_csv_report(
         sort_key=sort_key,
         area_order_map=area_order_map,
         area_label_map=area_label_map,
+        fl_desc_map=fl_desc_map,
     )
 
     writer.writerow([f["label"] for f in fields])
     for occ in ordered:
         row = [
-            str(sanitize_excel_cell(format_cell_value(occ, f["key"], include_comments=include_atc_comments))).replace("\n", " | ")
+            str(
+                sanitize_excel_cell(
+                    format_cell_value(
+                        occ, f["key"], include_comments=include_atc_comments, fl_desc_map=fl_desc_map
+                    )
+                )
+            ).replace("\n", " | ")
             for f in fields
         ]
         writer.writerow(row)
@@ -1437,6 +1565,7 @@ def generate_whatsapp_teams_report(
     sort_key: Optional[str] = None,
     area_order_map: Optional[Dict[str, int]] = None,
     area_label_map: Optional[Dict[str, str]] = None,
+    fl_desc_map: Optional[Dict[str, str]] = None,
 ) -> str:
     now_str = plant_now_naive(tz_name).strftime("%d/%m/%Y %H:%M")
     kpis = compute_report_kpis(list(occurrences))
@@ -1472,6 +1601,7 @@ def generate_whatsapp_teams_report(
         sort_key=sort_key,
         area_order_map=area_order_map,
         area_label_map=area_label_map,
+        fl_desc_map=fl_desc_map,
     )
     has_grouping = bool(grouping_field and grouping_field not in ("nenhum", "none"))
     use_selected = bool(selected_fields)
@@ -1480,7 +1610,12 @@ def generate_whatsapp_teams_report(
     current_group = None
     for idx, occ in enumerate(ordered, 1):
         if has_grouping:
-            g_key = get_grouping_key(occ, grouping_field, area_label_map=area_label_map)
+            g_key = get_grouping_key(
+                occ,
+                grouping_field,
+                area_label_map=area_label_map,
+                fl_desc_map=fl_desc_map,
+            )
             if g_key != current_group:
                 current_group = g_key
                 if is_markdown:
@@ -1490,10 +1625,18 @@ def generate_whatsapp_teams_report(
                     lines.append(f"📁 *Grupo: {current_group}*")
                     lines.append("──────────────────────────────")
 
-        pf = occ.posicao_funcional or "Área Geral"
+        pf_code = (occ.posicao_funcional or "").strip()
+        pf_desc = _pf_description(occ, fl_desc_map=fl_desc_map)
+        pf = f"{pf_code} — {pf_desc}" if (pf_code and pf_desc) else (pf_code or "Área Geral")
+        esp_label = _format_specialty(occ.especialidade)
         icons = []
         if occ.teve_pane:
-            icons.append(f"PANE ({int(round(_effective_pane_minutes(occ)))}m)" if is_markdown else f"🛑 PANE ({int(round(_effective_pane_minutes(occ)))}m)")
+            dur_p = int(round(_effective_pane_minutes(occ)))
+            icons.append(
+                f"PANE (Perda de Produção) ({dur_p}m)"
+                if is_markdown
+                else f"🛑 PANE (Perda de Produção) ({dur_p}m)"
+            )
         if occ.tem_jump_force:
             jst = occ.jump_status or "PENDENTE"
             icons.append(f"JUMP [{jst}]" if is_markdown else f"⚠️ JUMP [{jst}]")
@@ -1503,6 +1646,7 @@ def generate_whatsapp_teams_report(
             icons.append("RELEVANTE" if is_markdown else "⭐ RELEVANTE")
         if occ.flag_analisar:
             icons.append("ANALISAR" if is_markdown else "🔍 ANALISAR")
+        icons.append(esp_label)
 
         icon_header = f" [{' | '.join(icons)}]" if icons else ""
 
@@ -1513,7 +1657,9 @@ def generate_whatsapp_teams_report(
 
         if use_selected:
             for f in fields:
-                val = format_cell_value(occ, f["key"], include_comments=include_atc_comments)
+                val = format_cell_value(
+                    occ, f["key"], include_comments=include_atc_comments, fl_desc_map=fl_desc_map
+                )
                 single_line = val.replace("\n", " | ")
                 lines.append(f"- {b}{f['label']}:{b} {single_line}" if is_markdown else f"   • *{f['label']}:* {single_line}")
         else:
@@ -1527,12 +1673,11 @@ def generate_whatsapp_teams_report(
                 if is_markdown
                 else f"   • *Título:* {occ.titulo or '-'}"
             )
-            desc_pf = (occ.descricao_posicao_funcional or occ.descricao_curta_objeto or "").strip()
-            if desc_pf:
+            if pf_desc and not pf_code:
                 lines.append(
-                    f"- {b}Local:{b} {desc_pf}"
+                    f"- {b}Local:{b} {pf_desc}"
                     if is_markdown
-                    else f"   • *Local:* {desc_pf}"
+                    else f"   • *Local:* {pf_desc}"
                 )
             desc_notif = _notification_description_text(occ)
             if desc_notif != "-":
@@ -1596,6 +1741,7 @@ def generate_html_report(
     show_kpis: bool = True,
     hide_empty_fields: bool = False,
     subtitle: Optional[str] = None,
+    fl_desc_map: Optional[Dict[str, str]] = None,
 ) -> str:
     fields = _resolve_fields(selected_fields)
     now_str = plant_now_naive(tz_name).strftime("%d/%m/%Y %H:%M")
@@ -1608,9 +1754,15 @@ def generate_html_report(
         sort_key=sort_key,
         area_order_map=area_order_map,
         area_label_map=area_label_map,
+        fl_desc_map=fl_desc_map,
     )
     has_grouping = bool(grouping_field and grouping_field not in ("nenhum", "none"))
-    group_buckets = _bucket_grouped_occurrences(ordered, grouping_field, area_label_map=area_label_map)
+    group_buckets = _bucket_grouped_occurrences(
+        ordered,
+        grouping_field,
+        area_label_map=area_label_map,
+        fl_desc_map=fl_desc_map,
+    )
 
     is_portrait = (orientation or "landscape").strip().lower() == "portrait"
     page_orientation = "portrait" if is_portrait else "landscape"
@@ -1637,7 +1789,9 @@ def generate_html_report(
         def _render_tr(occ: Occurrence) -> str:
             tds: List[str] = []
             for f in fields:
-                val = format_cell_value(occ, f["key"], include_comments=include_atc_comments)
+                val = format_cell_value(
+                    occ, f["key"], include_comments=include_atc_comments, fl_desc_map=fl_desc_map
+                )
                 esc_val = html.escape(val).replace("\n", "<br/>")
                 cls = ""
                 if f["key"] == "pane" and occ.teve_pane:
@@ -1686,15 +1840,20 @@ def generate_html_report(
 
             for occ in g_items:
                 running_idx += 1
-                pf = occ.posicao_funcional or "Sem Posição Funcional"
+                pf = (occ.posicao_funcional or "").strip() or "Sem Posição Funcional"
+                pf_desc = _pf_description(occ, fl_desc_map=fl_desc_map)
                 arv = getattr(occ, "area_operacional", None) or occ.arvore_planta or arvore_from_fl(occ.posicao_funcional) or ""
-                pf_label = f"[{arv}] {pf}" if arv else pf
+                pf_with_desc = f"{pf} — {pf_desc}" if (occ.posicao_funcional and pf_desc) else pf
+                pf_label = f"[{arv}] {pf_with_desc}" if arv else pf_with_desc
                 nota_s = occ.numero_nota or "-"
                 ordem_s = occ.numero_ordem or "-"
 
+                esp_label = _format_specialty(occ.especialidade)
                 badges: List[str] = []
                 if occ.teve_pane:
-                    badges.append(f'<span class="badge badge-pane">PANE ({int(round(_effective_pane_minutes(occ)))} min)</span>')
+                    badges.append(
+                        f'<span class="badge badge-pane">PANE (Perda de Produção) ({int(round(_effective_pane_minutes(occ)))} min)</span>'
+                    )
                 if occ.tem_jump_force:
                     jst = occ.jump_status or "PENDENTE"
                     badges.append(f'<span class="badge badge-jump">JUMP [{html.escape(jst)}]</span>')
@@ -1704,9 +1863,9 @@ def generate_html_report(
                     badges.append('<span class="badge badge-relevant">RELEVANTE</span>')
                 if occ.flag_analisar:
                     badges.append('<span class="badge badge-analyze">ANALISAR</span>')
+                badges.append(f'<span class="badge badge-esp">{html.escape(esp_label)}</span>')
 
-                pf_desc = (occ.descricao_curta_objeto or occ.descricao_posicao_funcional or "").strip()
-                pf_desc_html = f'<div class="card-sub">{html.escape(pf_desc)}</div>' if pf_desc else ""
+                pf_desc_html = ""
 
                 meta_items: List[str] = []
                 narrative_items: List[str] = []
@@ -1715,7 +1874,9 @@ def generate_html_report(
                     fk = f["key"]
                     if fk in header_covered:
                         continue
-                    val = format_cell_value(occ, fk, include_comments=include_atc_comments)
+                    val = format_cell_value(
+                        occ, fk, include_comments=include_atc_comments, fl_desc_map=fl_desc_map
+                    )
                     is_empty_val = (val or "").strip() in ("-", "")
                     if fk in _NARRATIVE_FIELD_KEYS or (fk == "jump" and occ.tem_jump_force and (occ.detalhe_jump_tarefas or "").strip()):
                         if val == "-" and fk in ("comentarios_atc", "descricoes_longas") and not include_atc_comments:
@@ -1813,6 +1974,7 @@ def generate_html_report(
   .badge-meeting {{ background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; }}
   .badge-relevant {{ background: #d1fae5; color: #047857; border: 1px solid #a7f3d0; }}
   .badge-analyze {{ background: #ede9fe; color: #6d28d9; border: 1px solid #ddd6fe; }}
+  .badge-esp {{ background: #e2e8f0; color: #1e293b; border: 1px solid #cbd5e1; }}
   .occ-title {{ padding: 10px 12px; font-size: 14px; font-weight: 700; color: #0f172a; border-bottom: 1px solid #e2e8f0; page-break-after: avoid; }}
   .card-sub {{ font-size: 12px; font-weight: 400; color: #475569; margin-top: 2px; }}
   .meta-grid {{ display: grid; grid-template-columns: {grid_columns_css}; gap: 6px 12px; padding: 8px 12px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; font-size: 12px; break-inside: avoid; }}
@@ -1859,6 +2021,7 @@ def generate_json_report(
     sort_key: Optional[str] = None,
     area_order_map: Optional[Dict[str, int]] = None,
     area_label_map: Optional[Dict[str, str]] = None,
+    fl_desc_map: Optional[Dict[str, str]] = None,
 ) -> str:
     fields = _resolve_fields(selected_fields)
     now_str = plant_now_naive(tz_name).isoformat()
@@ -1869,12 +2032,15 @@ def generate_json_report(
         sort_key=sort_key,
         area_order_map=area_order_map,
         area_label_map=area_label_map,
+        fl_desc_map=fl_desc_map,
     )
 
     items = []
     for occ in ordered:
         rendered = {
-            f["key"]: format_cell_value(occ, f["key"], include_comments=include_atc_comments)
+            f["key"]: format_cell_value(
+                occ, f["key"], include_comments=include_atc_comments, fl_desc_map=fl_desc_map
+            )
             for f in fields
         }
         confirmations_list = [
@@ -1902,10 +2068,12 @@ def generate_json_report(
                 "confirmations": confirmations_list,
                 "operacoes": occ.operacoes or [],
                 "especialidade": occ.especialidade,
+                "especialidade_label": _format_specialty(occ.especialidade),
                 "arvore_planta": occ.arvore_planta or arvore_from_fl(occ.posicao_funcional),
                 "operational_unit_id": getattr(occ, "operational_unit_id", None),
                 "area_operacional": getattr(occ, "area_operacional", None),
                 "posicao_funcional": occ.posicao_funcional,
+                "posicao_funcional_desc": _pf_description(occ, fl_desc_map=fl_desc_map) or None,
                 "descricao_posicao_funcional": occ.descricao_posicao_funcional,
                 "descricao_curta_objeto": occ.descricao_curta_objeto,
                 "turno": _clean_turno_label(occ.turno) or None,
@@ -1925,7 +2093,12 @@ def generate_json_report(
                 "flag_relevante": occ.flag_relevante,
                 "flag_analisar": occ.flag_analisar,
                 "flag_destaque_reuniao": bool(getattr(occ, "flag_destaque_reuniao", False)),
-                "group": get_grouping_key(occ, grouping_field, area_label_map=area_label_map) if grouping_field else "",
+                "group": get_grouping_key(
+                    occ,
+                    grouping_field,
+                    area_label_map=area_label_map,
+                    fl_desc_map=fl_desc_map,
+                ) if grouping_field else "",
                 "rendered_fields": rendered,
             }
         )

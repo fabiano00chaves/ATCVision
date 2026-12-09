@@ -50,6 +50,43 @@ const QUICK_REPORT_DAYS_KEY = 'atc_quick_report_days'
 const QUICK_REPORT_SORT_KEY = 'atc_quick_report_sort'
 const QUICK_REPORT_GROUP_KEY = 'atc_quick_report_group'
 const QUICK_REPORT_PREFS_KEY = 'atc_quick_report_prefs'
+const QUICK_REPORT_FIELDS_KEY = 'atc_quick_report_fields'
+
+interface QuickFieldToggle {
+  key: string
+  label: string
+  defaultOn: boolean
+}
+
+const QUICK_FIELD_OPTIONS: QuickFieldToggle[] = [
+  { key: 'nota_ordem', label: 'Nota / Ordem', defaultOn: true },
+  { key: 'area_operacional', label: 'Área Operacional', defaultOn: true },
+  { key: 'posicao_funcional', label: 'Posição Funcional + Desc.', defaultOn: true },
+  { key: 'titulo_resumo', label: 'Título', defaultOn: true },
+  { key: 'descricao_notificacao', label: 'Desc. Notificação', defaultOn: true },
+  { key: 'texto_confirmacao', label: 'Confirmações', defaultOn: true },
+  { key: 'pane', label: 'PANE (Perda Prod.)', defaultOn: true },
+  { key: 'jump', label: 'Jump / By-pass', defaultOn: true },
+  { key: 'executantes_hh', label: 'Executantes / HH', defaultOn: true },
+  { key: 'defeito_causa', label: 'Defeito / Causa', defaultOn: false },
+  { key: 'status_ordem', label: 'Status SAP da Ordem', defaultOn: false },
+  { key: 'comentarios_atc', label: 'Comentários ATC', defaultOn: true },
+]
+
+const DEFAULT_QUICK_FIELDS = QUICK_FIELD_OPTIONS.filter((f) => f.defaultOn).map((f) => f.key)
+
+function readInitialQuickFields(): string[] {
+  try {
+    const raw = localStorage.getItem(QUICK_REPORT_FIELDS_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed.filter((k): k is string => typeof k === 'string')
+      }
+    }
+  } catch {}
+  return DEFAULT_QUICK_FIELDS
+}
 
 const QUICK_SORT_OPTIONS: { value: SortKey; label: string }[] = [
   { value: 'arvore_abertura_asc', label: 'Árvore de cadastro → Data (crescente)' },
@@ -137,6 +174,7 @@ export function QuickReportModal({ open, onOpenChange }: QuickReportModalProps) 
   const [sortKey, setSortKey] = useState<SortKey>(readInitialSort)
   const [groupingField, setGroupingField] = useState<GroupingField>(readInitialGroup)
   const [visualPrefs, setVisualPrefs] = useState<ResolvedReportLayoutPrefs>(readInitialVisualPrefs)
+  const [chosenFieldKeys, setChosenFieldKeys] = useState<string[]>(readInitialQuickFields)
   const [ignoreTriage, setIgnoreTriage] = useState<boolean>(true)
 
   const [windowInfo, setWindowInfo] = useState<DailyWindow | null>(null)
@@ -207,6 +245,19 @@ export function QuickReportModal({ open, onOpenChange }: QuickReportModalProps) 
     } catch {}
   }
 
+  const toggleQuickField = (key: string) => {
+    setChosenFieldKeys((prev) => {
+      const exists = prev.includes(key)
+      // Keep at least 1 field selected so backend doesn't silently fall back to unrelated defaults
+      if (exists && prev.length <= 1) return prev
+      const next = exists ? prev.filter((k) => k !== key) : [...prev, key]
+      try {
+        localStorage.setItem(QUICK_REPORT_FIELDS_KEY, JSON.stringify(next))
+      } catch {}
+      return next
+    })
+  }
+
   // Fetch rolling calendar window for N days
   useEffect(() => {
     if (!open) return
@@ -269,28 +320,20 @@ export function QuickReportModal({ open, onOpenChange }: QuickReportModalProps) 
 
   const selectedFields = useMemo(() => {
     const keySet = new Set(reportFieldKeys)
-    const hasGranular =
-      keySet.size === 0 ||
-      keySet.has('descricao_notificacao') ||
-      keySet.has('texto_confirmacao')
-    const narrative = hasGranular
-      ? [
-          ...(keySet.size === 0 || keySet.has('descricao_notificacao') ? ['descricao_notificacao'] : []),
-          ...(keySet.size === 0 || keySet.has('texto_confirmacao') ? ['texto_confirmacao'] : []),
-        ]
-      : ['descricoes_longas']
-
-    const desired = [
-      'nota_ordem',
-      'posicao_funcional',
-      'titulo_resumo',
-      ...narrative,
-      'executantes_hh',
-      'status_ordem',
-      'comentarios_atc',
-    ]
-    return keySet.size === 0 ? desired : desired.filter((k) => keySet.has(k))
-  }, [reportFieldKeys])
+    const out: string[] = []
+    for (const k of chosenFieldKeys) {
+      if (keySet.size === 0 || keySet.has(k)) {
+        out.push(k)
+      } else if (
+        (k === 'descricao_notificacao' || k === 'texto_confirmacao') &&
+        keySet.has('descricoes_longas') &&
+        !out.includes('descricoes_longas')
+      ) {
+        out.push('descricoes_longas')
+      }
+    }
+    return out
+  }, [reportFieldKeys, chosenFieldKeys])
 
   const headerTitle = useMemo(() => {
     const presetLabel = selectedPreset ? selectedPreset.name : 'Todas as Áreas'
@@ -601,7 +644,48 @@ export function QuickReportModal({ open, onOpenChange }: QuickReportModalProps) 
               compact
             />
 
-            {/* 5. Agile Triage Bypass Toggle */}
+            {/* 5. Compact Field Toggles (Strict selected_fields control) */}
+            <div className="space-y-1.5 p-2.5 rounded-lg border bg-muted/15">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-foreground">
+                  Campos Exibidos ({chosenFieldKeys.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setChosenFieldKeys(DEFAULT_QUICK_FIELDS)
+                    try {
+                      localStorage.setItem(QUICK_REPORT_FIELDS_KEY, JSON.stringify(DEFAULT_QUICK_FIELDS))
+                    } catch {}
+                  }}
+                  className="text-[10px] text-primary hover:underline cursor-pointer"
+                >
+                  Restaurar padrão
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {QUICK_FIELD_OPTIONS.map((opt) => {
+                  const active = chosenFieldKeys.includes(opt.key)
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => toggleQuickField(opt.key)}
+                      className={
+                        active
+                          ? 'px-2 py-0.5 rounded text-[10px] font-semibold border bg-primary/15 border-primary/50 text-primary cursor-pointer'
+                          : 'px-2 py-0.5 rounded text-[10px] border bg-background border-border text-muted-foreground hover:text-foreground cursor-pointer'
+                      }
+                    >
+                      {opt.label}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+
+            {/* 6. Agile Triage Bypass Toggle */}
             <label className="flex items-start gap-2 p-2.5 rounded-md border bg-card cursor-pointer hover:bg-muted/30">
               <input
                 type="checkbox"

@@ -305,6 +305,9 @@ async def _upsert_parsed_occurrence(
             existing_occ.duracao_avaria_min = parsed_occ.duracao_avaria_min
             existing_occ.teve_pane = bool(parsed_occ.teve_pane)
             existing_occ.duracao_pane_min = float(parsed_occ.duracao_pane_min or 0.0)
+            if existing_occ.teve_pane or existing_occ.duracao_pane_min > 0:
+                existing_occ.teve_pane = True
+                existing_occ.flag_relevante = True
             existing_occ.tem_jump_force = bool(parsed_occ.tem_jump_force)
             existing_occ.jump_origem = parsed_occ.jump_origem
             existing_occ.detalhe_jump_tarefas = parsed_occ.detalhe_jump_tarefas
@@ -402,6 +405,9 @@ async def _upsert_parsed_occurrence(
                 existing_occ.teve_pane = bool(existing_occ.teve_pane or parsed_occ.teve_pane)
             if parsed_occ.duracao_pane_min is not None:
                 existing_occ.duracao_pane_min = max(existing_occ.duracao_pane_min or 0.0, parsed_occ.duracao_pane_min)
+            if existing_occ.teve_pane or (existing_occ.duracao_pane_min or 0.0) > 0:
+                existing_occ.teve_pane = True
+                existing_occ.flag_relevante = True
             if parsed_occ.tem_jump_force is not None:
                 existing_occ.tem_jump_force = bool(existing_occ.tem_jump_force or parsed_occ.tem_jump_force)
             existing_occ.jump_origem = parsed_occ.jump_origem or existing_occ.jump_origem
@@ -514,6 +520,7 @@ async def _upsert_parsed_occurrence(
         parsed_occ.texto_confirmacao,
     )
     matched_unit = resolve_fl_to_unit(parsed_occ.posicao_funcional, unit_rules) if unit_rules else None
+    is_pane = bool(parsed_occ.teve_pane) or float(parsed_occ.duracao_pane_min or 0.0) > 0.0
     new_occ = Occurrence(
         unique_sap_key=key,
         tipo_ocorrencia=parsed_occ.tipo_ocorrencia,
@@ -548,7 +555,7 @@ async def _upsert_parsed_occurrence(
         inicio_avaria=parsed_occ.inicio_avaria,
         fim_avaria=parsed_occ.fim_avaria,
         duracao_avaria_min=parsed_occ.duracao_avaria_min,
-        teve_pane=parsed_occ.teve_pane,
+        teve_pane=is_pane,
         duracao_pane_min=parsed_occ.duracao_pane_min,
         tem_jump_force=parsed_occ.tem_jump_force,
         jump_origem=parsed_occ.jump_origem,
@@ -561,7 +568,7 @@ async def _upsert_parsed_occurrence(
         operacoes=parsed_occ.operacoes,
         objetos=parsed_occ.objetos,
         flag_analisar=False,
-        flag_relevante=False,
+        flag_relevante=is_pane,
         flag_destaque_reuniao=False,
         status_atc="NOVO",
         prioridade_atc=None,

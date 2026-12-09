@@ -310,9 +310,16 @@ export function OccurrenceCard({
 
           {/* Pane Badge */}
           {o.teve_pane && (
-            <Badge variant="pane" className="flex items-center gap-1 shadow-2xs animate-pulse">
-              <OctagonAlert className="size-3 text-red-600 dark:text-red-400" />
-              <span>PANE {Math.round(o.duracao_pane_min)}m</span>
+            <Badge
+              variant="pane"
+              className="flex items-center gap-1 shadow-2xs animate-pulse"
+              title="PANE (Perda de Produção)"
+            >
+              <OctagonAlert className="size-3 text-red-600 dark:text-red-400 shrink-0" />
+              <span>
+                PANE (Perda de Produção)
+                {o.duracao_pane_min > 0 ? ` · ${Math.round(o.duracao_pane_min)} min` : ''}
+              </span>
             </Badge>
           )}
 
@@ -335,12 +342,17 @@ export function OccurrenceCard({
         <div className="flex items-center gap-1.5 text-muted-foreground text-[10px] shrink-0">
           {o.especialidade === 'ELETRICA' && (
             <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-600 dark:text-sky-400 font-semibold border border-sky-500/20">
-              <Zap className="size-2.5" /> Elét
+              <Zap className="size-2.5" /> ELÉTRICA
             </span>
           )}
           {o.especialidade === 'MECANICA' && (
             <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-400 font-semibold border border-amber-500/20">
-              <Wrench className="size-2.5" /> Mec
+              <Wrench className="size-2.5" /> MECÂNICA
+            </span>
+          )}
+          {o.especialidade === 'OUTRA' && o.teve_pane && (
+            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-muted text-muted-foreground font-semibold border border-border">
+              OUTRA
             </span>
           )}
           {o.turno && (
@@ -387,9 +399,9 @@ export function OccurrenceCard({
         <h3 className="font-semibold text-foreground text-xs leading-snug line-clamp-2 group-hover:text-primary transition-colors">
           {o.titulo}
         </h3>
-        {o.descricao_posicao_funcional && (
+        {(o.descricao_posicao_funcional || o.descricao_curta_objeto) && (
           <p className="text-[11px] text-muted-foreground/85 line-clamp-1 mt-0.5">
-            {o.descricao_posicao_funcional}
+            {o.descricao_posicao_funcional || o.descricao_curta_objeto}
           </p>
         )}
       </div>

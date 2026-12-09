@@ -165,6 +165,15 @@ async def lifespan(app: FastAPI):
             if updated > 0:
                 await db.commit()
                 log.info("Backfilled confirmation timestamps on %d historical occurrence(s).", updated)
+
+            pane_res = await db.execute(
+                Occurrence.__table__.update()
+                .where(Occurrence.teve_pane.is_(True), Occurrence.flag_relevante.is_(False))
+                .values(flag_relevante=True)
+            )
+            if pane_res.rowcount and pane_res.rowcount > 0:
+                await db.commit()
+                log.info("Auto-flagged %d historical PANE occurrence(s) as relevante.", pane_res.rowcount)
     except Exception as e:
         log.warning("Notice during confirmation timestamp backfill: %s", e)
 

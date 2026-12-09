@@ -174,7 +174,7 @@ export function Dashboards() {
           <Card className="shadow-2xs">
             <CardHeader className="p-3 pb-1">
               <CardDescription className="text-[11px] font-medium flex items-center gap-1.5 text-red-600 dark:text-red-400">
-                <OctagonAlert className="size-3.5" /> Indisponibilidade / Panes
+                <OctagonAlert className="size-3.5" /> Indisponibilidade / Panes (Perda de Produção)
               </CardDescription>
             </CardHeader>
             <CardContent className="p-3 pt-0">
@@ -266,8 +266,8 @@ export function Dashboards() {
               <CardTitle className="text-xs font-semibold flex items-center gap-1.5">
                 <Layers className="size-3.5 text-primary" />
                 {chartGroupMode === 'area_operacional' && kpis?.by_area_operacional?.length
-                  ? 'Ocorrências & Pane por Área Operacional'
-                  : 'Ocorrências & Pane por Linha / Árvore SAP'}
+                  ? 'Ocorrências & PANE (Perda de Produção) por Área Operacional'
+                  : 'Ocorrências & PANE (Perda de Produção) por Linha / Árvore SAP'}
               </CardTitle>
               <div className="flex items-center gap-1 shrink-0">
                 <Button
@@ -559,7 +559,7 @@ export function Dashboards() {
                         >
                           • {occ.abertura_timestamp ? `${fmtNaiveShort(occ.abertura_timestamp)} ` : ''}
                           {title}
-                          {occ.teve_pane && <span className="text-red-500 font-bold ml-1">[PANE]</span>}
+                          {occ.teve_pane && <span className="text-red-500 font-bold ml-1">[PANE · Perda de Produção]</span>}
                         </button>
                       )
                     })}

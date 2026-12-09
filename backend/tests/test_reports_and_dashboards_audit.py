@@ -860,3 +860,210 @@ async def test_report_layout_customizations_and_template_persistence(client: Asy
     ws = wb["Ocorrências"]
     assert "Subtitulo Excel" in str(ws.cell(row=1, column=1).value)
     assert ws.page_setup.orientation == ws.ORIENTATION_PORTRAIT
+
+
+@pytest.mark.asyncio
+async def test_report_encoding_pf_desc_pane_specialty_strict_fields_and_auto_relevant(client: AsyncClient):
+    import tempfile
+    from pathlib import Path
+    from sqlalchemy import select
+    from app.db.models import FunctionalLocation
+    from app.services.occurrence_service import ingest_pdf_file, reprocess_pdf_document
+
+    async with async_session_factory() as db:
+        fl_node = FunctionalLocation(
+            full_code="BT-ST-SLM1-01-04-02-01-04",
+            parent_code=None,
+            segment_code="04",
+            level=8,
+            arvore_planta="SLM1",
+            description="Válvula Desgaseificador Principal",
+            occurrence_count=1,
+            is_active=True,
+        )
+        db.add(fl_node)
+
+        occ_pane = Occurrence(
+            unique_sap_key="AUDIT-PANE-ELEC",
+            tipo_ocorrencia="CORRETIVA",
+            numero_nota="950000000001",
+            numero_ordem="850000000001",
+            titulo="⚡ Falha elétrica no sensor de vácuo → parada",
+            status_ordem="Ordem Aberta StatusSecreto",
+            arvore_planta="SLM1",
+            posicao_funcional="BT-ST-SLM1-01-04-02-01-04",
+            descricao_posicao_funcional=None,
+            descricao_curta_objeto=None,
+            especialidade="ELETRICA",
+            data_abertura=date(2026, 12, 8),
+            hora_abertura=time(14, 0),
+            abertura_timestamp=datetime(2026, 12, 8, 14, 0),
+            teve_pane=True,
+            duracao_pane_min=60.0,
+            flag_relevante=False,  # Legacy false; sync should promote to True
+            comments=[
+                OccurrenceComment(
+                    author_name="ATC",
+                    comment_text="⚠️ Verificar acionamento ✔",
+                )
+            ],
+        )
+        occ_mec = Occurrence(
+            unique_sap_key="AUDIT-MEC",
+            tipo_ocorrencia="CORRETIVA",
+            numero_nota="950000000002",
+            numero_ordem="850000000002",
+            titulo="Troca de rolamento redutor",
+            status_ordem="Ordem Planejada Mec",
+            arvore_planta="BOF1",
+            posicao_funcional="BT-ST-BOF1-01-01",
+            descricao_curta_objeto="Redutor Principal",
+            especialidade="MECANICA",
+            data_abertura=date(2026, 12, 8),
+            hora_abertura=time(15, 0),
+            abertura_timestamp=datetime(2026, 12, 8, 15, 0),
+            teve_pane=False,
+        )
+        db.add_all([occ_pane, occ_mec])
+        await db.commit()
+        occ_ids = [occ_pane.id, occ_mec.id]
+
+    login_resp = await client.post(
+        "/api/v1/auth/login",
+        json={"email": settings.ADMIN_EMAIL, "password": settings.ADMIN_PASSWORD},
+    )
+    cookies = login_resp.cookies
+    headers = {"X-ATC-Client": "web"}
+
+    # 1. Sync promotes legacy teve_pane=True -> flag_relevante=True
+    r_sync = await client.post("/api/v1/operational-units/sync", cookies=cookies, headers=headers)
+    assert r_sync.status_code == 200
+    r_detail = await client.get(f"/api/v1/occurrences/{occ_ids[0]}", cookies=cookies)
+    assert r_detail.status_code == 200
+    assert r_detail.json()["flag_relevante"] is True
+
+    # 2. Export across ALL 7 formats WITHOUT status_ordem selected & WITH '⚡' title
+    strict_fields = ["nota_ordem", "posicao_funcional", "titulo_resumo", "pane", "comentarios_atc"]
+    header_title = "⚡ Meu Foco: Refino Secundário (Elét)"
+    subtitle = "⚠️ Turno A → Análise ✔"
+
+    for fmt in ("pdf", "xlsx", "csv", "html", "json", "whatsapp", "markdown"):
+        resp = await client.post(
+            "/api/v1/reports/generate",
+            json={
+                "format": fmt,
+                "occurrence_ids": occ_ids,
+                "selected_fields": strict_fields,
+                "header_title": header_title,
+                "subtitle": subtitle,
+                "grouping_field": "arvore_planta",
+            },
+            cookies=cookies,
+            headers=headers,
+        )
+        assert resp.status_code == 200, f"{fmt} failed: {resp.text}"
+
+        if fmt == "pdf":
+            pdf_doc = fitz.open(stream=resp.content, filetype="pdf")
+            text = "\n".join(p.get_text() for p in pdf_doc)
+            assert "?" not in text, f"Unexpected '?' in PDF text: {text}"
+            assert "Meu Foco: Refino Secundário (Elét)" in text
+            assert "Turno A -> Análise [OK]" in text
+            assert "BT-ST-SLM1-01-04-02-01-04 — Válvula Desgaseificador Principal" in text
+            assert "PANE (Perda de Produção)" in text
+            assert "[ELÉTRICA]" in text
+            assert "[MECÂNICA]" in text
+            assert "Status SAP da Ordem" not in text
+            assert "StatusSecreto" not in text
+        elif fmt == "xlsx":
+            wb = openpyxl.load_workbook(io.BytesIO(resp.content))
+            ws = wb["Ocorrências"]
+            sheet_txt = "\n".join(
+                str(ws.cell(row=r, column=c).value or "")
+                for r in range(1, ws.max_row + 1)
+                for c in range(1, ws.max_column + 1)
+            )
+            assert "BT-ST-SLM1-01-04-02-01-04 — Válvula Desgaseificador Principal" in sheet_txt
+            assert "PANE (Perda de Produção)" in sheet_txt
+            assert "[ELÉTRICA]" in sheet_txt
+            assert "Status SAP da Ordem" not in sheet_txt
+            assert "StatusSecreto" not in sheet_txt
+        elif fmt == "csv":
+            csv_txt = resp.content.decode("utf-8-sig")
+            assert "BT-ST-SLM1-01-04-02-01-04 — Válvula Desgaseificador Principal" in csv_txt
+            assert "PANE (Perda de Produção)" in csv_txt
+            assert "[ELÉTRICA]" in csv_txt
+            assert "Status SAP da Ordem" not in csv_txt
+            assert "StatusSecreto" not in csv_txt
+        elif fmt == "html":
+            h_txt = resp.text
+            assert "BT-ST-SLM1-01-04-02-01-04 — Válvula Desgaseificador Principal" in h_txt
+            assert "PANE (Perda de Produção)" in h_txt
+            assert "ELÉTRICA" in h_txt
+            assert "MECÂNICA" in h_txt
+            assert "Status SAP da Ordem" not in h_txt
+            assert "StatusSecreto" not in h_txt
+        elif fmt == "json":
+            j_data = resp.json()
+            slm_item = next(it for it in j_data["items"] if it["numero_nota"] == "950000000001")
+            assert slm_item["posicao_funcional_desc"] == "Válvula Desgaseificador Principal"
+            assert "BT-ST-SLM1-01-04-02-01-04 — Válvula Desgaseificador Principal" in slm_item["rendered_fields"]["posicao_funcional"]
+            assert "PANE (Perda de Produção)" in slm_item["rendered_fields"]["pane"]
+            assert slm_item["especialidade_label"] == "ELÉTRICA"
+            assert "status_ordem" not in slm_item["rendered_fields"]
+        else:
+            txt = resp.json()["text"]
+            assert "BT-ST-SLM1-01-04-02-01-04 — Válvula Desgaseificador Principal" in txt
+            assert "PANE (Perda de Produção)" in txt
+            assert "ELÉTRICA" in txt
+            assert "MECÂNICA" in txt
+            assert "Status SAP da Ordem" not in txt
+            assert "StatusSecreto" not in txt
+
+    # 3. Explicitly selecting status_ordem DOES include it
+    r_with_status = await client.post(
+        "/api/v1/reports/generate",
+        json={
+            "format": "html",
+            "occurrence_ids": occ_ids,
+            "selected_fields": [*strict_fields, "status_ordem"],
+        },
+        cookies=cookies,
+        headers=headers,
+    )
+    assert r_with_status.status_code == 200
+    assert "Status SAP da Ordem" in r_with_status.text
+    assert "StatusSecreto" in r_with_status.text
+
+    # 4. Ingest & reprocess PDF with PANE automatically sets flag_relevante=True
+    with tempfile.TemporaryDirectory() as tmpdir:
+        pdf_path = Path(tmpdir) / "pane_auto_relevant.pdf"
+        doc = fitz.open()
+        pg = doc.new_page(width=595, height=842)
+        pg.insert_text((42.5, 40), "Manut.Corr.-Mau func 900005777888 PANE TESTE AUTO RELEVANTE", fontsize=8.5)
+        pg.insert_text((42.5, 52), "Imediato", fontsize=8.5)
+        pg.insert_text((42.5, 74), "Manutenção Corr. - 900040777888 PANE TESTE AUTO RELEVANTE", fontsize=8.5)
+        pg.insert_text((42.5, 102), "Data da abertura: 08.12.2026  Grupo de planejamento : 058 / AT00", fontsize=8.5)
+        pg.insert_text((42.5, 114), "Creation Time : 10:15:00  Reportado por : STGEET01", fontsize=8.5)
+        pg.insert_text((42.5, 126), "Turno : Turno A  Reportado por (pessoa) : TECNICO TESTE", fontsize=8.5)
+        pg.insert_text((42.5, 142), "Posição funcional : BT-ST-SLM1-01-04-02-01-04", fontsize=8.5)
+        pg.insert_text((42.5, 160), "Início da avaria: 08.12.2026 10:15:00  Fim da avaria: 08.12.2026 11:00:00", fontsize=8.5)
+        pg.insert_text((42.5, 174), "Duração da parada: 45,00 MIN", fontsize=8.5)
+        doc.save(str(pdf_path))
+        doc.close()
+
+        async with async_session_factory() as db:
+            pdf_doc, created, _, st = await ingest_pdf_file(db, pdf_path, "pane_auto_relevant.pdf")
+            assert st == "created" and created == 1
+            occ_res = await db.execute(select(Occurrence).where(Occurrence.numero_nota == "900005777888"))
+            ingested = occ_res.scalar_one()
+            assert ingested.teve_pane is True
+            assert ingested.flag_relevante is True
+
+            # Even if flag_relevante were manually false before reprocess, reprocess restores True on PANE
+            ingested.flag_relevante = False
+            await db.commit()
+            rep = await reprocess_pdf_document(db, pdf_doc)
+            assert rep["status"] == "reprocessed"
+            await db.refresh(ingested)
+            assert ingested.flag_relevante is True

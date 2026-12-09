@@ -338,6 +338,7 @@ export function DailyReport() {
 
     return [
       'nota_ordem',
+      ...(keySet.size === 0 || keySet.has('area_operacional') ? ['area_operacional'] : []),
       'posicao_funcional',
       'titulo_resumo',
       ...narrativeFields,
@@ -724,8 +725,8 @@ export function DailyReport() {
                       </button>
                     )}
                     {kpis.pane_count > 0 && (
-                      <span className="text-red-500 font-semibold">
-                        • {kpis.pane_count} Panes
+                      <span className="text-red-500 font-semibold" title="Ocorrências com PANE (Perda de Produção)">
+                        • {kpis.pane_count} Panes (Perda Prod.)
                       </span>
                     )}
                     {kpis.jump_count > 0 && (
@@ -1097,10 +1098,10 @@ export function DailyReport() {
                           ? 'bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/50 font-bold'
                           : 'bg-muted/40 text-muted-foreground border-border/50 hover:text-foreground'
                       )}
-                      title="Filtrar ocorrências com pane"
+                      title="Filtrar ocorrências com PANE (Perda de Produção)"
                     >
                       <OctagonAlert className="size-3 text-red-500" />
-                      <span>Panes: {kpis.pane_count}</span>
+                      <span>Panes (Perda Prod.): {kpis.pane_count}</span>
                     </button>
 
                     <button

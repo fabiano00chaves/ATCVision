@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.deps import get_current_user
-from app.db.models import Occurrence, ReportTemplate, User
+from app.db.models import FunctionalLocation, Occurrence, ReportTemplate, User
 from app.db.session import get_db
 from app.schemas.report import (
     GenerateReportRequest,
@@ -219,6 +219,25 @@ async def generate_report(
     tz_name = sys_settings.get("timezone")
     area_order_map, area_label_map, _ = await load_unit_maps(db)
 
+    fl_codes = {
+        (o.posicao_funcional or "").strip().upper()
+        for o in occurrences
+        if getattr(o, "posicao_funcional", None)
+    }
+    fl_desc_map: Dict[str, str] = {}
+    if fl_codes:
+        fl_res = await db.execute(
+            select(
+                FunctionalLocation.full_code,
+                FunctionalLocation.custom_label,
+                FunctionalLocation.description,
+            ).where(FunctionalLocation.full_code.in_(fl_codes))
+        )
+        for full_code, custom_lbl, desc in fl_res.all():
+            best = (custom_lbl or desc or "").strip()
+            if best:
+                fl_desc_map[full_code.strip().upper()] = best
+
     filename_prefix = "relatorio_atc_vision"
     disposition = "inline" if req.preview else "attachment"
 
@@ -239,6 +258,7 @@ async def generate_report(
             show_kpis=resolved_show_kpis,
             hide_empty_fields=resolved_hide_empty,
             subtitle=req.subtitle,
+            fl_desc_map=fl_desc_map,
         )
         return Response(
             content=pdf_bytes,
@@ -260,6 +280,7 @@ async def generate_report(
             orientation=resolved_orientation,
             show_kpis=resolved_show_kpis,
             subtitle=req.subtitle,
+            fl_desc_map=fl_desc_map,
         )
         return Response(
             content=xlsx_bytes,
@@ -277,6 +298,7 @@ async def generate_report(
             sort_key=sort_key,
             area_order_map=area_order_map,
             area_label_map=area_label_map,
+            fl_desc_map=fl_desc_map,
         )
         return Response(
             content=csv_text.encode("utf-8"),
@@ -301,6 +323,7 @@ async def generate_report(
             show_kpis=resolved_show_kpis,
             hide_empty_fields=resolved_hide_empty,
             subtitle=req.subtitle,
+            fl_desc_map=fl_desc_map,
         )
         return Response(
             content=html_text.encode("utf-8"),
@@ -319,6 +342,7 @@ async def generate_report(
             sort_key=sort_key,
             area_order_map=area_order_map,
             area_label_map=area_label_map,
+            fl_desc_map=fl_desc_map,
         )
         return Response(
             content=json_text.encode("utf-8"),
@@ -339,6 +363,7 @@ async def generate_report(
             sort_key=sort_key,
             area_order_map=area_order_map,
             area_label_map=area_label_map,
+            fl_desc_map=fl_desc_map,
         )
         return TextReportResponse(text=text, count=len(occurrences))
 

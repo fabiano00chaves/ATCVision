@@ -119,7 +119,7 @@ export const FIELD_LABELS: Record<FieldKey, string> = {
   causa: 'Causa',
   operacoes: 'Operações',
   avaria: 'Avaria',
-  pane: 'Pane',
+  pane: 'PANE (Perda de Produção)',
   jump_tarefas: 'By-pass / Jump',
   confirmacoes: 'Confirmações',
   texto_confirmacao: 'Texto de confirmação',

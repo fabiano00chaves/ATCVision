@@ -544,9 +544,9 @@ export function OccurrenceTechnicalSheet({
             }
             collapsedSummary={
               <span className="text-[11px] text-muted-foreground truncate hidden sm:inline ml-1">
-                • Pane: <b className={o.teve_pane ? 'text-red-500' : ''}>{o.teve_pane ? 'SIM' : 'NÃO'}</b>
+                • PANE (Perda de Produção): <b className={o.teve_pane ? 'text-red-500' : ''}>{o.teve_pane ? 'SIM' : 'NÃO'}</b>
                 {o.turno && ` • ${formatTurnoLabel(o.turno)}`}
-                {o.especialidade && ` • ${o.especialidade}`}
+                {o.especialidade && ` • ${o.especialidade === 'ELETRICA' ? 'ELÉTRICA' : o.especialidade === 'MECANICA' ? 'MECÂNICA' : o.especialidade}`}
               </span>
             }
           >
@@ -564,9 +564,11 @@ export function OccurrenceTechnicalSheet({
                   className="p-2 rounded-lg bg-muted/30 hover:border-primary/60 border border-transparent transition-colors cursor-pointer"
                   title="Clique para destacar Pane no PDF"
                 >
-                  <span className="text-[11px] text-muted-foreground block">Houve Pane:</span>
+                  <span className="text-[11px] text-muted-foreground block">PANE (Perda de Produção):</span>
                   <p className={cn('font-bold mt-0.5', o.teve_pane ? 'text-red-600 dark:text-red-400' : 'text-foreground')}>
-                    {o.teve_pane ? `SIM (${Math.round(o.duracao_pane_min)} min)` : 'NÃO'}
+                    {o.teve_pane
+                      ? `SIM${o.duracao_pane_min > 0 ? ` (${Math.round(o.duracao_pane_min)} min)` : ''}`
+                      : 'NÃO'}
                   </p>
                 </div>
                 <div
@@ -609,7 +611,13 @@ export function OccurrenceTechnicalSheet({
                   title="Clique para destacar Registro no PDF"
                 >
                   <span className="text-[11px] text-muted-foreground block">Especialidade:</span>
-                  <p className="font-bold text-foreground mt-0.5">{o.especialidade}</p>
+                  <p className="font-bold text-foreground mt-0.5">
+                    {o.especialidade === 'ELETRICA'
+                      ? 'ELÉTRICA'
+                      : o.especialidade === 'MECANICA'
+                        ? 'MECÂNICA'
+                        : o.especialidade}
+                  </p>
                 </div>
               </div>
             </div>
@@ -1237,6 +1245,34 @@ export function OccurrenceTechnicalSheet({
               <Badge variant="outline" className="font-medium">
                 {o.tipo_ocorrencia.replace(/_/g, ' ')}
               </Badge>
+
+              {o.teve_pane && (
+                <Badge variant="pane" className="font-bold text-[10px] gap-1">
+                  <OctagonAlert className="size-3" />
+                  PANE (Perda de Produção)
+                  {o.duracao_pane_min > 0 ? ` · ${Math.round(o.duracao_pane_min)} min` : ''}
+                </Badge>
+              )}
+
+              {o.especialidade && (
+                <Badge
+                  variant="outline"
+                  className={cn(
+                    'text-[10px] font-bold',
+                    o.especialidade === 'ELETRICA'
+                      ? 'bg-sky-500/10 text-sky-600 dark:text-sky-400 border-sky-500/30'
+                      : o.especialidade === 'MECANICA'
+                        ? 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/30'
+                        : 'text-muted-foreground'
+                  )}
+                >
+                  {o.especialidade === 'ELETRICA'
+                    ? 'ELÉTRICA'
+                    : o.especialidade === 'MECANICA'
+                      ? 'MECÂNICA'
+                      : o.especialidade}
+                </Badge>
+              )}
 
               {o.status_ordem && (
                 <Badge variant="secondary" className="font-mono text-[10px]">
