@@ -53,6 +53,7 @@ class GenerateReportRequest(BaseModel):
     scope: str = "all"  # relevant_or_analyze | relevant | analyze | meeting | all
     filters: Dict[str, Any] = {}
     occurrence_ids: Optional[List[str]] = None
+    preview: bool = False
 
 
 class TextReportResponse(BaseModel):

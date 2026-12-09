@@ -141,6 +141,7 @@ def test_extraction_all_four_sap_pm_types():
     assert occ3.tem_jump_force is True
     assert "Jumper provisório" in (occ3.detalhe_jump_tarefas or "")
     assert len(occ3.operacoes) >= 2
+    assert "Revisão semestral" in occ3.titulo
 
     # Verify occurrence 4 (Preventiva Tempo/Contador without Nota)
     occ4 = next(o for o in result.occurrences if o.numero_ordem == "900039444444")
@@ -148,3 +149,117 @@ def test_extraction_all_four_sap_pm_types():
     assert occ4.numero_nota is None
     assert occ4.turno == "D Dia"
     assert occ4.posicao_funcional == "BT-ST-COM0-01-01"
+    assert "Troca periódica" in occ4.titulo
+
+
+def test_real_sap_pm_layout_orders_900040_titles_paired_headers_and_objeto_section():
+    """Tests real ArcelorMittal SAP PM layout patterns: 900040xxxx orders, paired Nota+Ordem lines,
+    split Manut Prev (tempo/contador), title extraction without 'Imediato'/'Uma vez' noise,
+    long operation > 2000 chars, and 'Objeto :' separation from Confirmações.
+    """
+    doc = fitz.open()
+    p1 = doc.new_page(width=595, height=842)
+    y = 40
+    def add(txt: str, x: int = 42):
+        nonlocal y
+        p1.insert_text((x, y), txt, fontsize=8.5)
+        y += 12
+
+    # 1. Split Manut Prev + (tempo/contador) with >2200 char operation text
+    add("Manut Prev  900039263466 LIMPEZA DA STAND DO 4460-1006")
+    add("(tempo/contador)  Programada Impedimentos não Previstos Ordem")
+    add("Data de início : 07.12.2026  Hora de início : 08:00:00")
+    add("Posição funcional : BT-ST-COM0-BU-ZD-16-01")
+    add("Operação")
+    add("0010 LIMPEZA COMPLETA DA STAND  Duração : 1  2,5 HOR")
+    for step in range(1, 45):
+        add(f"{step:02d}- Procedimento detalhado de limpeza tecnica etapa {step} com especificacao completa.")
+    add("Confirmações")
+    add("07.12.2026 09:00:00 TURNO ELET ACIA 30014403 TECNICO A 60 MIN")
+    add("07.12.2026  09:54:42  30014403")
+    add("REALIZADO CONFORME OM")
+
+    # 2. Corretiva with 900040xxxx paired Ordem line and Objeto : without timestamped log (on p2)
+    p1b = doc.new_page(width=595, height=842)
+    y = 40
+    def add1b(txt: str):
+        nonlocal y
+        p1b.insert_text((42, y), txt, fontsize=8.5)
+        y += 12
+
+    add1b("Manut.Corr.-Mau func 900005350843 44PR09 # Caçamba / içamento.")
+    add1b("Imediato")
+    add1b("A ser processada")
+    add1b("Manutenção Corr. - 900040311568 44PR09 # Caçamba / içamento.")
+    add1b("Imediata  Ordem Planejada Ordem Confirmada Impedimentos não")
+    add1b("Data da abertura: 07.12.2026  Creation Time : 10:11:34  Turno : Turno A")
+    add1b("Reportado por : STGEET01  Grupo de planejamento : 077 / AT00")
+    add1b("Posição funcional : BT-ST-CCS1-CR-05-CC")
+    add1b("Descrição longa da notificação")
+    add1b("07.12.2026 10:16:37 ZBRZ (50019048)")
+    add1b("Relatado pela operação problema no comando de içamento.")
+    add1b("Confirmações")
+    add1b("07.12.2026 07:00:00 TURNO ELET ACIA 50019048 MARTINELLE GUNTH 60 MIN")
+    add1b("Objeto :")
+    add1b("Defeito : Falha de função")
+    add1b("Causa : Fora do padrão")
+
+    # 3. Preventiva Baseada em Condição paired Nota + Ordem lines must stay ONE record
+    p2 = doc.new_page(width=595, height=842)
+    y = 40
+    def add2(txt: str):
+        nonlocal y
+        p2.insert_text((42, y), txt, fontsize=8.5)
+        y += 12
+
+    add2("Manut. Prev. Bas. Co 900005274347 TURN-MES-TROCAR AMORT/ACOPL GUMME R25 V1")
+    add2("Anomalia vermelha de ronda de inspeção")
+    add2("A ser processada")
+    add2("Manut. Prev. Baseada 900039928452 TURN-MES-TROCAR AMORT/ACOPL GUMME R25 V1")
+    add2("condição  Ordem Programada Impedimentos não Previstos Ordem")
+    add2("Data da abertura: 10.11.2026  Creation Time : 13:13:12  Turno : E - Manhã")
+    add2("Posição funcional : BT-ST-CCS1-05-09-06-02")
+    add2("Descrição longa da notificação")
+    add2("MOTIVO DA ATIVIDADE: AMORTECEDOR DANIFICADO")
+    add2("Confirmações")
+    add2("07.12.2026 22:00:00 TURNO MEC ACIA 30014385 FERNANDO BRUN 60 MIN")
+    add2("07.12.2026  23:09:41  30014385")
+    add2("TROCA REALIZADA COM SUCESSO.")
+
+    # 4. Notificação geral with 900040xxxx paired Ordem line
+    add2("Notificação geral  900005351874 MLC03# Painel da Barra Falsa 6")
+    add2("Geral")
+    add2("A ser processada")
+    add2("Serviços auxiliares e 900040313695 MLC03# Painel da Barra Falsa 6")
+    add2("administrativos  Ordem Planejada")
+    add2("Data da abertura: 07.12.2026  Creation Time : 17:14:39  Turno : Turno A")
+    add2("Posição funcional : BT-ST-CCS3-06-01-02-02-01")
+
+    res = extract_from_document(doc)
+    assert len(res.occurrences) == 4
+
+    o1, o2, o3, o4 = res.occurrences
+    assert o1.tipo_ocorrencia == "PREVENTIVA_TEMPO"
+    assert o1.numero_ordem == "900039263466"
+    assert o1.titulo == "LIMPEZA DA STAND DO 4460-1006"
+    assert len(o1.operacoes[0]["descricao"]) > 2200
+
+    assert o2.tipo_ocorrencia == "CORRETIVA"
+    assert o2.numero_nota == "900005350843"
+    assert o2.numero_ordem == "900040311568"
+    assert o2.titulo == "44PR09 # Caçamba / içamento."
+    assert o2.prioridade_sap == "Imediato"
+    assert o2.defeito == "Falha de função"
+    assert o2.causa == "Fora do padrão"
+    assert not (o2.texto_confirmacao and "Objeto :" in o2.texto_confirmacao)
+
+    assert o3.tipo_ocorrencia == "PREVENTIVA_CONDICAO"
+    assert o3.numero_nota == "900005274347"
+    assert o3.numero_ordem == "900039928452"
+    assert o3.titulo == "TURN-MES-TROCAR AMORT/ACOPL GUMME R25 V1"
+    assert o3.texto_confirmacao and "TROCA REALIZADA COM SUCESSO." in o3.texto_confirmacao
+
+    assert o4.tipo_ocorrencia == "NOTIFICACAO_GERAL"
+    assert o4.numero_nota == "900005351874"
+    assert o4.numero_ordem == "900040313695"
+    assert o4.titulo == "MLC03# Painel da Barra Falsa 6"

@@ -35,7 +35,7 @@ export const DEFAULT_SHEET_CONFIG: TechnicalSheetConfig = {
   descricao_notificacao: 'expanded',
   descricao_ordem: 'expanded',
   operacoes: 'collapsed', // Default collapsed for brevity as requested
-  executantes_hh: 'collapsed', // Default collapsed for brevity as requested
+  executantes_hh: 'expanded', // Expanded by default so confirmation texts are immediately visible
   pareceres_atc: 'expanded',
 }
 

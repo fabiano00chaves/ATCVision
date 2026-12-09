@@ -710,7 +710,7 @@ export function OccurrenceTechnicalSheet({
                   </span>
                 )}
               </div>
-              <p className="text-foreground leading-relaxed whitespace-pre-line bg-muted/30 group-hover/desc:bg-muted/50 p-3 rounded-lg border border-border/40 group-hover/desc:border-primary/50 font-mono text-[11px] mt-1 transition-colors">
+              <p className="text-foreground leading-relaxed whitespace-pre-line break-words bg-muted/30 group-hover/desc:bg-muted/50 p-3 rounded-lg border border-border/40 group-hover/desc:border-primary/50 font-mono text-[11px] mt-1 transition-colors">
                 {o.descricao_longa_notificacao}
               </p>
             </div>
@@ -754,7 +754,7 @@ export function OccurrenceTechnicalSheet({
                   </span>
                 )}
               </div>
-              <p className="text-foreground leading-relaxed whitespace-pre-line bg-muted/30 group-hover/desc:bg-muted/50 p-3 rounded-lg border border-border/40 group-hover/desc:border-primary/50 font-mono text-[11px] mt-1 transition-colors">
+              <p className="text-foreground leading-relaxed whitespace-pre-line break-words bg-muted/30 group-hover/desc:bg-muted/50 p-3 rounded-lg border border-border/40 group-hover/desc:border-primary/50 font-mono text-[11px] mt-1 transition-colors">
                 {o.descricao_longa_ordem}
               </p>
             </div>
@@ -830,6 +830,7 @@ export function OccurrenceTechnicalSheet({
                 — {Math.max(o.quantidade_executantes || 0, o.confirmations.length)} executante(s)
                 {confirmacaoFormatted ? ` • Últ. conf: ${confirmacaoFormatted}` : ''}
                 {` (${o.hh_total_minutos} min)`}
+                {o.texto_confirmacao ? ` • "${o.texto_confirmacao.slice(0, 45).trim()}..."` : ''}
               </span>
             }
           >
@@ -892,10 +893,15 @@ export function OccurrenceTechnicalSheet({
                     e.stopPropagation()
                     onHighlightField?.('texto_confirmacao')
                   }}
-                  className="text-[11px] text-foreground/90 whitespace-pre-line font-mono bg-muted/25 hover:bg-muted/40 hover:border-primary/50 p-2.5 rounded-lg border border-border/40 transition-colors cursor-pointer"
+                  className="bg-muted/25 hover:bg-muted/40 hover:border-primary/50 p-2.5 rounded-lg border border-border/40 transition-colors cursor-pointer space-y-1"
                   title="Clique no relato de confirmação para destacar no PDF"
                 >
-                  {o.texto_confirmacao}
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block">
+                    Relato / Textos das Confirmações:
+                  </span>
+                  <p className="text-[11px] text-foreground/90 whitespace-pre-line break-words font-mono leading-relaxed">
+                    {o.texto_confirmacao}
+                  </p>
                 </div>
               )}
             </div>
@@ -1182,7 +1188,7 @@ export function OccurrenceTechnicalSheet({
                 <div
                   onClick={() => onHighlightField?.('numero_ordem')}
                   title="Clique para localizar a Ordem no PDF"
-                  className="inline-flex items-center gap-1 font-mono text-xs font-bold px-2 py-0.5 rounded bg-muted hover:bg-muted/80 hover:border-primary/60 text-foreground border border-border transition-colors cursor-pointer group"
+                  className="inline-flex items-center gap-1 font-mono text-xs font-bold px-2 py-0.5 rounded bg-muted hover:bg-muted/80 hover:border-primary/60 text-foreground border border-border transition-colors cursor-pointer group whitespace-nowrap shrink-0"
                 >
                   <span>Ordem {o.numero_ordem}</span>
                   <button
@@ -1207,7 +1213,7 @@ export function OccurrenceTechnicalSheet({
                 <div
                   onClick={() => onHighlightField?.('numero_nota')}
                   title="Clique para localizar a Nota no PDF"
-                  className="inline-flex items-center gap-1 font-mono text-xs font-bold px-2 py-0.5 rounded bg-muted hover:bg-muted/80 hover:border-primary/60 text-foreground border border-border transition-colors cursor-pointer group"
+                  className="inline-flex items-center gap-1 font-mono text-xs font-bold px-2 py-0.5 rounded bg-muted hover:bg-muted/80 hover:border-primary/60 text-foreground border border-border transition-colors cursor-pointer group whitespace-nowrap shrink-0"
                 >
                   <span>Nota {o.numero_nota}</span>
                   <button

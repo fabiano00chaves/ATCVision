@@ -182,6 +182,7 @@ async def generate_report(
     tz_name = sys_settings.get("timezone")
 
     filename_prefix = "relatorio_atc_vision"
+    disposition = "inline" if req.preview else "attachment"
 
     if export_format == "pdf":
         pdf_bytes = generate_pdf_report(
@@ -195,7 +196,7 @@ async def generate_report(
         return Response(
             content=pdf_bytes,
             media_type="application/pdf",
-            headers={"Content-Disposition": f'attachment; filename="{filename_prefix}.pdf"'},
+            headers={"Content-Disposition": f'{disposition}; filename="{filename_prefix}.pdf"'},
         )
 
     elif export_format == "xlsx":
@@ -239,7 +240,7 @@ async def generate_report(
         return Response(
             content=html_text.encode("utf-8"),
             media_type="text/html; charset=utf-8",
-            headers={"Content-Disposition": f'attachment; filename="{filename_prefix}.html"'},
+            headers={"Content-Disposition": f'{disposition}; filename="{filename_prefix}.html"'},
         )
 
     elif export_format == "json":

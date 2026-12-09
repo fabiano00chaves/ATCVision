@@ -388,13 +388,13 @@ export function OccurrenceCard({
       {/* Row 3: Identifiers, Comments & Quick Triage Actions */}
       <div className="flex items-center justify-between text-[11px] text-muted-foreground pt-1.5 border-t border-border/50 gap-2 flex-wrap">
         {/* Order / Notification Identifiers */}
-        <div className="flex items-center gap-2 truncate max-w-[60%] sm:max-w-[65%]">
+        <div className="flex items-center gap-1.5 flex-wrap min-w-0">
           {o.numero_ordem && (
             <button
               type="button"
               onClick={(e) => handleCopy(o.numero_ordem!, 'Ordem', e)}
               title="Copiar Número da Ordem"
-              className="inline-flex items-center gap-1 font-mono text-[11px] hover:text-foreground hover:bg-muted/60 px-1 py-0.5 rounded transition-colors"
+              className="inline-flex items-center gap-1 font-mono text-[11px] whitespace-nowrap shrink-0 hover:text-foreground hover:bg-muted/60 px-1 py-0.5 rounded transition-colors"
             >
               <span className="text-muted-foreground font-normal">Ord:</span>
               <span className="font-semibold text-foreground">{o.numero_ordem}</span>
@@ -405,14 +405,14 @@ export function OccurrenceCard({
               type="button"
               onClick={(e) => handleCopy(o.numero_nota!, 'Nota', e)}
               title="Copiar Número da Nota"
-              className="inline-flex items-center gap-1 font-mono text-[11px] hover:text-foreground hover:bg-muted/60 px-1 py-0.5 rounded transition-colors"
+              className="inline-flex items-center gap-1 font-mono text-[11px] whitespace-nowrap shrink-0 hover:text-foreground hover:bg-muted/60 px-1 py-0.5 rounded transition-colors"
             >
               <span className="text-muted-foreground font-normal">Not:</span>
               <span className="font-semibold text-foreground">{o.numero_nota}</span>
             </button>
           )}
           {o.comment_count > 0 && (
-            <span className="inline-flex items-center gap-0.5 text-primary font-bold text-[10px] px-1 py-0.5 rounded bg-primary/10">
+            <span className="inline-flex items-center gap-0.5 text-primary font-bold text-[10px] px-1 py-0.5 rounded bg-primary/10 shrink-0">
               <MessageSquare className="size-3" />
               {o.comment_count}
             </span>

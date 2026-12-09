@@ -60,11 +60,17 @@ def test_report_helpers_and_extractor_fixes():
     assert "[SLM1]" in tree_text
     assert "BT > BT-ST > BT-ST-SLM1" in tree_text
 
-    # 4. PDF LayoutError safety on long rows across many columns + non-WinAnsi glyphs
+    # 4. PDF LayoutError safety on long rows across many columns + non-WinAnsi glyphs + Page footer
     long_occ = Occurrence(
         unique_sap_key="REP-LONG",
         tipo_ocorrencia="CORRETIVA",
+        numero_nota="900005999111",
+        numero_ordem="900040999111",
+        posicao_funcional="BT-ST-BOF1-03-12-IC",
+        arvore_planta="BOF1",
         titulo="🚨 " + ("Falha extensa em equipamento " * 400),
+        descricao_longa_notificacao="Descrição completa da notificação: " + ("detalhe técnico " * 120),
+        texto_confirmacao="08.12.2026 05:20:45 50019714\nTexto integral de confirmação sem cortes.",
         defeito="Defeito " * 100,
         causa="Causa " * 100,
         teve_pane=True,
@@ -81,12 +87,27 @@ def test_report_helpers_and_extractor_fixes():
         grouping_field="arvore_planta",
     )
     assert pdf_bytes.startswith(b"%PDF-")
+    import fitz
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as pdf_doc:
+        full_pdf_text = "\n".join(pdf_doc[p].get_text("text") for p in range(pdf_doc.page_count))
+        assert "Página 1 de" in full_pdf_text
+        assert "BT-ST-BOF1-03-12-IC" in full_pdf_text
+        assert "900005999111" in full_pdf_text
+        assert "900040999111" in full_pdf_text
+        assert "Texto integral de confirmação sem cortes." in full_pdf_text
+
+    # 4b. Compact PDF table mode (<= 5 non-narrative fields)
+    compact_pdf = generate_pdf_report(
+        [occ],
+        ["nota_ordem", "posicao_funcional", "titulo_resumo", "pane", "jump"],
+        grouping_field="arvore_planta",
+    )
+    assert compact_pdf.startswith(b"%PDF-")
 
     # 5. Double "Turno" prefix & Jump RETIRADO detection in pdf_extractor
     assert normalize_turno("Turno Turno B") == "Turno B"
     assert normalize_turno("Turno A") == "Turno A"
 
-    import fitz
     doc = fitz.open()
     p1 = doc.new_page(width=595, height=842)
     p1.insert_text((36, 60), "900005777777 Bypass sensor nível  Notificação geral", fontsize=9)
@@ -130,6 +151,8 @@ async def test_all_report_export_formats_parity_and_no_omission(client: AsyncCli
                 numero_nota=f"9000051000{i:02d}",
                 numero_ordem=f"9000391000{i:02d}",
                 titulo=f"Ocorrência Export {i:02d}",
+                descricao_longa_notificacao=f"Descrição longa notificação {i:02d}\nLinha 2 da notificação.",
+                texto_confirmacao=f"08.12.2026 05:00:00 50012345\nConfirmação executada item {i:02d}.",
                 especialidade="ELETRICA",
                 arvore_planta="SLM1" if i < 9 else "BOF1",
                 posicao_funcional=f"BT-ST-{'SLM1' if i < 9 else 'BOF1'}-01-{i:02d}",
@@ -165,10 +188,14 @@ async def test_all_report_export_formats_parity_and_no_omission(client: AsyncCli
         "scope": "all",
         "selected_fields": [
             "nota_ordem",
+            "numero_nota",
+            "numero_ordem",
             "posicao_funcional",
             "arvore_completa",
             "arvore_planta",
             "titulo_resumo",
+            "descricao_notificacao",
+            "texto_confirmacao",
             "pane",
             "jump",
             "comentarios_atc",
@@ -184,28 +211,35 @@ async def test_all_report_export_formats_parity_and_no_omission(client: AsyncCli
     assert r_csv.status_code == 200
     assert r_csv.content.startswith(b"\xef\xbb\xbf")
     assert not r_csv.content.startswith(b"\xef\xbb\xbf\xef\xbb\xbf")
-    csv_lines = [ln for ln in r_csv.content.decode("utf-8-sig").splitlines() if ln.strip()]
+    csv_text = r_csv.content.decode("utf-8-sig")
+    csv_lines = [ln for ln in csv_text.splitlines() if ln.strip()]
     assert len(csv_lines) == 19  # 1 header + 18 rows
     assert ";'-;" not in csv_lines[1]
-    assert "TEC AUDITOR" in "\n".join(csv_lines)
+    assert "TEC AUDITOR" in csv_text
+    assert "Descrição longa notificação 00" in csv_text
+    assert "Confirmação executada item 00." in csv_text
     # BOF1 comes before SLM1 when grouped alphabetically, and within BOF1 abertura_desc keeps 17 before 09
     idx_17 = next(i for i, l in enumerate(csv_lines) if "Ocorrência Export 17" in l)
     idx_09 = next(i for i, l in enumerate(csv_lines) if "Ocorrência Export 09" in l)
     assert idx_17 < idx_09
 
-    # 2. XLSX: KPI banner + 18 data rows + Resumo KPIs sheet + no '-
+    # 2. XLSX: KPI banner + 18 data rows + freeze_panes + calculated row heights + Resumo KPIs sheet + no '-
     r_xlsx = await client.post("/api/v1/reports/generate", json={**base_payload, "format": "xlsx"}, cookies=cookies, headers=headers)
     assert r_xlsx.status_code == 200
     wb = openpyxl.load_workbook(io.BytesIO(r_xlsx.content))
     assert "Ocorrências" in wb.sheetnames and "Resumo KPIs" in wb.sheetnames
     ws = wb["Ocorrências"]
+    assert ws.freeze_panes == "A4"
     assert "Total: 18" in str(ws.cell(row=2, column=1).value)
-    assert ws.cell(row=4, column=8).value == "-"  # empty comment without apostrophe
+    assert ws.row_dimensions[4].height and ws.row_dimensions[4].height > 22
+    # Empty comment column (comentarios_atc) is 12th selected field
+    assert ws.cell(row=4, column=12).value == "-"
 
-    # 3. PDF: succeeds with executantes_hh + all 10 fields
-    r_pdf = await client.post("/api/v1/reports/generate", json={**base_payload, "format": "pdf"}, cookies=cookies, headers=headers)
+    # 3. PDF: succeeds with executantes_hh + Nota/Ordem/Descrição/Confirmações and inline preview option
+    r_pdf = await client.post("/api/v1/reports/generate", json={**base_payload, "format": "pdf", "preview": True}, cookies=cookies, headers=headers)
     assert r_pdf.status_code == 200
     assert r_pdf.content.startswith(b"%PDF-")
+    assert r_pdf.headers["content-disposition"].startswith("inline;")
 
     # 4. WhatsApp & Markdown: all 18 items included (no 15 cap, no dropping non-relevant!)
     r_wa = await client.post("/api/v1/reports/generate", json={**base_payload, "format": "whatsapp"}, cookies=cookies, headers=headers)
@@ -214,6 +248,8 @@ async def test_all_report_export_formats_parity_and_no_omission(client: AsyncCli
     assert wa_data["count"] == 18
     for i in range(18):
         assert f"Ocorrência Export {i:02d}" in wa_data["text"]
+    assert "Descrição longa notificação 00" in wa_data["text"]
+    assert "Confirmação executada item 00." in wa_data["text"]
     assert "📁 *Grupo: BOF1*" in wa_data["text"]
     assert "📁 *Grupo: SLM1*" in wa_data["text"]
 
@@ -223,11 +259,15 @@ async def test_all_report_export_formats_parity_and_no_omission(client: AsyncCli
     assert md_text.startswith("# ")
     assert "### Grupo: BOF1" in md_text
     assert "**Nota / Ordem:**" in md_text
+    assert "**Descrição da Notificação:**" in md_text
+    assert "**Textos das Confirmações:**" in md_text
 
     # 5. HTML & JSON exports
-    r_html = await client.post("/api/v1/reports/generate", json={**base_payload, "format": "html"}, cookies=cookies, headers=headers)
+    r_html = await client.post("/api/v1/reports/generate", json={**base_payload, "format": "html", "preview": True}, cookies=cookies, headers=headers)
     assert r_html.status_code == 200
+    assert r_html.headers["content-disposition"].startswith("inline;")
     assert "<!DOCTYPE html>" in r_html.text and "Ocorrência Export 17" in r_html.text
+    assert "occ-card" in r_html.text and "Descrição longa notificação 17" in r_html.text
 
     r_json = await client.post("/api/v1/reports/generate", json={**base_payload, "format": "json"}, cookies=cookies, headers=headers)
     assert r_json.status_code == 200
@@ -236,6 +276,8 @@ async def test_all_report_export_formats_parity_and_no_omission(client: AsyncCli
     assert j_data["kpis"]["pane_count"] == 1
     assert j_data["kpis"]["pane_total_min"] == 35.0
     assert j_data["kpis"]["mttr_min"] == 35.0
+    assert j_data["items"][0]["descricao_longa_notificacao"] is not None
+    assert j_data["items"][0]["texto_confirmacao"] is not None
 
     # 6. Meeting scope in WhatsApp must include meeting-only item (flag_relevante=False)
     r_meet = await client.post(

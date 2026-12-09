@@ -427,10 +427,14 @@ export type GroupingField =
   | 'none'
 export type ReportFieldKey =
   | 'nota_ordem'
+  | 'numero_nota'
+  | 'numero_ordem'
   | 'posicao_funcional'
   | 'arvore_completa'
   | 'arvore_planta'
   | 'titulo_resumo'
+  | 'descricao_notificacao'
+  | 'texto_confirmacao'
   | 'pane'
   | 'jump'
   | 'comentarios_atc'
@@ -483,6 +487,7 @@ export interface GenerateRequest {
   scope: ReportScope
   filters: ReportFilters
   occurrence_ids?: string[]
+  preview?: boolean
 }
 
 export interface GenerateTextResult {

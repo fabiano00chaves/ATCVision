@@ -48,9 +48,9 @@ log = logging.getLogger("atc.extractor")
 # --------------------------------------------------------------------------------------------
 # Regex catalogue (kept together so it can be calibrated against real SAP PM layouts)
 # --------------------------------------------------------------------------------------------
-NOTE_RE = re.compile(r"(?<![\d.])(900005(?:\.?\d){6})(?![\d])")
-ORDER_RE = re.compile(r"(?<![\d.])(900039(?:\.?\d){6})(?![\d])")
-LEAD_NUMBER_RE = re.compile(r"^\s*(9000(?:05|39)(?:\.?\d){6})(?!\d)")
+NOTE_RE = re.compile(r"(?<![\d.])(90000\d(?:\.?\d){6})(?![\d])")
+ORDER_RE = re.compile(r"(?<![\d.])(9000[3-5]\d(?:\.?\d){6})(?![\d])")
+LEAD_NUMBER_RE = re.compile(r"^\s*(9000(?:0\d|[3-5]\d)(?:\.?\d){6})(?!\d)")
 FL_CODE_RE = re.compile(r"\b(BT-ST-[A-Z0-9]+(?:-[A-Z0-9]+)*)\b")
 DATE_RE = r"(\d{2}\.\d{2}\.\d{4})"
 TIME_RE = r"(\d{1,2}:\d{2}(?::\d{2})?)"
@@ -68,6 +68,36 @@ TYPE_MARKERS: list[tuple[str, re.Pattern[str]]] = [
     (TIPO_NOTIF_GERAL, re.compile(r"Notifica[çc][ãa]o\s+geral", re.I)),
     (TIPO_PREV_COND, re.compile(r"(?:Manut\.?\s*Prev\.?\s*[-–]?\s*)?Bas\.?\s*Co(?:nd\w*)?\.?|Manut\.?\s*Prev\.?(?!\s*\(?\s*tempo)", re.I)),
 ]
+
+# Paired Ordem-row prefixes emitted by SAP below Nota header (same occurrence, never a new record)
+PAIRED_ORDER_LINE_RE = re.compile(
+    r"^\s*(?:Manuten[çc][ãa]o\s+Corr\.?\s*[-–]?|Servi[çc]os\s+auxiliares\b|Manut\.?\s*Prev\.?\s+Baseada\b)",
+    re.I,
+)
+PREV_TEMPO_NEXT_LINE_RE = re.compile(r"^\s*\(\s*tempo\s*/\s*contador\s*\)", re.I)
+
+# Standalone SAP priority/status/cycle lines that must NEVER be captured as occurrence title
+SAP_HEADER_NOISE_RE = re.compile(
+    r"^(?:"
+    r"Imediat[oa]|Geral|Normal|Alta|M[ée]dia|Baixa|Urgente|Uma\s+vez|"
+    r"A\s+ser\s+processada|Confirmada\s+Tecnicamente\s+Encerrada|"
+    r"Anomalia\s+vermelha(?:\s+de\s+ronda\s+de\s+inspe[çc][ãa]o)?|"
+    r"(?:\(\s*tempo\s*/\s*contador\s*\)|condi[çc][ãa]o|administrativos)\b.*|"
+    r"(?:Ordem\s+)?(?:Planejada|Programada|Confirmada)\b.*|"
+    r"Servi[çc]os\s+auxiliares\s+e\s+administrativos.*|"
+    r"Prioridade\s*:?.*"
+    r")$",
+    re.I,
+)
+SAP_TRAILING_META_RE = re.compile(
+    r"\s+(?:Imediat[oa]|Geral|Normal|Alta|M[ée]dia|Baixa|Urgente|Servi[çc]os\s+auxiliares\s+e\s+administrativos)\s*$",
+    re.I,
+)
+BODY_SECTION_OR_META_RE = re.compile(
+    r"(?:\bData\s+(?:da|de)\s+(?:abertura|in[íi]cio)\b|\bPosi[çc][ãa]o\s+funcional\b|"
+    r"\bDescri[çc][ãa]o\s+longa\b|\bConfirma[çc][õo]es\b|\bOpera[çc](?:[ãa]o|[õo]es)\b|\bLista\s+de\s+objetos\b)",
+    re.I,
+)
 
 # Inline "Label: value" fields. Values end at the next known label on the same line.
 LABELS: dict[str, re.Pattern[str]] = {
@@ -110,6 +140,7 @@ SECTIONS: list[tuple[str, re.Pattern[str]]] = [
     ("tarefas", re.compile(r"^\s*(?:Lista\s+de\s+)?Tarefas\s*:?\s*$", re.I)),
     ("operacoes", re.compile(r"^\s*Opera[çc](?:[ãa]o|[õo]es)\s*:?\s*$", re.I)),
     ("confirmacoes", re.compile(r"^\s*Confirma[çc][õo]es\s*:?", re.I)),
+    ("objeto", re.compile(r"^\s*Objeto\s*:\s*$", re.I)),
     ("avaria", re.compile(r"^\s*(?:In[íi]cio\s+(?:da\s+)?avaria|Dados\s+(?:da\s+)?avaria)\b", re.I)),
 ]
 JUMP_RE = re.compile(r"By\s*-?\s*pass\s+ou\s+Jumps?\s+Anormai?s?\s*:?", re.I)
@@ -335,10 +366,13 @@ def strip_accents(s: str) -> str:
 
 
 def normalize_number(raw: str | None) -> str | None:
-    """'90003949961.0' -> '900039499610'. Returns None if not a 12-digit SAP number."""
+    """'90003949961.0' -> '900039499610', '900040311568.0' -> '900040311568'. Returns None if not a 12-digit SAP number."""
     if not raw:
         return None
-    digits = re.sub(r"\D", "", raw)
+    s = raw.strip()
+    if re.fullmatch(r"\d{12}\.0+", s):
+        return s[:12]
+    digits = re.sub(r"\D", "", s)
     return digits if len(digits) == 12 else None
 
 
@@ -639,6 +673,9 @@ def segment_records(stream: list[LineToken]) -> list[tuple[str, int, int, int]]:
         if not found:
             continue
         tipo, mm = found
+        # Reclassify 'Manut Prev ...' followed immediately by '(tempo/contador)' as PREVENTIVA_TEMPO
+        if tipo == TIPO_PREV_COND and i + 1 < len(stream) and PREV_TEMPO_NEXT_LINE_RE.search(stream[i + 1].text):
+            tipo = TIPO_PREV_TEMPO
         lead_here = bool(LEAD_NUMBER_RE.match(ln.text))
         lead_prev = any(LEAD_NUMBER_RE.match(stream[j].text) for j in range(max(0, i - 2), i))
         if not (mm.start() <= 3 or lead_here or lead_prev):
@@ -657,6 +694,18 @@ def segment_records(stream: list[LineToken]) -> list[tuple[str, int, int, int]]:
         if cands and start <= cands[-1][2]:
             # marker inside the header of the previous record (e.g. 'Manut. Prev.' printed twice)
             continue
+        # Merge SAP paired Ordem header line (e.g. 'Manut. Prev. Baseada 900039928452 ...' 2-4 lines below Nota line)
+        if cands and i - cands[-1][2] <= 6:
+            prev_line = stream[cands[-1][2]].text
+            between_txt = " ".join(stream[k].text for k in range(cands[-1][2] + 1, i))
+            has_body = bool(BODY_SECTION_OR_META_RE.search(between_txt))
+            if (
+                not has_body
+                and NOTE_RE.search(prev_line)
+                and not ORDER_RE.search(prev_line)
+                and (ORDER_RE.search(ln.text) or PAIRED_ORDER_LINE_RE.search(ln.text))
+            ):
+                continue
         cands.append((tipo, start, i))
     out = []
     for k, (tipo, s, mi) in enumerate(cands):
@@ -788,6 +837,8 @@ class RecordParser:
                 self.parse_confirmations(head, body)
             elif kind == "jump":
                 self.parse_jump(head, body)
+            elif kind == "objeto":
+                self.parse_generic_labels(body)
             elif kind == "avaria":
                 self.parse_avaria([head] + body)
             elif kind == "tarefas":
@@ -801,13 +852,18 @@ class RecordParser:
         lines = header
         marker_line = self.lines[self.marker_rel]
 
-        # Numbers
-        for ln in lines[: self.marker_rel + 3]:
-            if o.numero_nota is None:
+        # Numbers: scan header (incl. paired Ordem line below marker_rel)
+        for ln in lines[: max(self.marker_rel + 6, 8)]:
+            if o.numero_nota is None and self.tipo != TIPO_PREV_TEMPO:
                 mm = NOTE_RE.search(ln.text)
                 if mm:
                     o.numero_nota = normalize_number(mm.group(1))
                     self.add_box("numero_nota", ln, mm.start(1), mm.end(1))
+            if o.numero_ordem is None:
+                mm = ORDER_RE.search(ln.text)
+                if mm:
+                    o.numero_ordem = normalize_number(mm.group(1))
+                    self.add_box("numero_ordem", ln, mm.start(1), mm.end(1))
         hits: list[LabelHit] = []
         for ln in lines:
             hits.extend(scan_labels(ln))
@@ -817,10 +873,14 @@ class RecordParser:
 
         if "ordem" in by_key:
             mm = ORDER_RE.search(by_key["ordem"].value) or ORDER_RE.search(by_key["ordem"].line.text)
+            if not mm:
+                mm = re.search(r"\b(\d{8,12}(?:\.\d+)?)\b", by_key["ordem"].value)
             if mm:
-                o.numero_ordem = normalize_number(mm.group(1))
-                h = by_key["ordem"]
-                self.add_box("numero_ordem", h.line, h.lstart, h.vend)
+                num = normalize_number(mm.group(1)) or re.sub(r"\D", "", mm.group(1))
+                if num:
+                    o.numero_ordem = num
+                    h = by_key["ordem"]
+                    self.add_box("numero_ordem", h.line, h.lstart, h.vend)
         if o.numero_ordem is None:
             for ln in lines:
                 mm = ORDER_RE.search(ln.text)
@@ -829,39 +889,71 @@ class RecordParser:
                     self.add_box("numero_ordem", ln, mm.start(1), mm.end(1))
                     break
         if o.numero_nota is None and "nota" in by_key and self.tipo != TIPO_PREV_TEMPO:
-            mm = NOTE_RE.search(by_key["nota"].value)
+            mm = NOTE_RE.search(by_key["nota"].value) or re.search(r"\b(\d{8,12}(?:\.\d+)?)\b", by_key["nota"].value)
             if mm:
-                o.numero_nota = normalize_number(mm.group(1))
+                o.numero_nota = normalize_number(mm.group(1)) or re.sub(r"\D", "", mm.group(1))
                 self.add_box("numero_nota", by_key["nota"].line, by_key["nota"].lstart, by_key["nota"].vend)
 
-        # Title: lines from record start to marker line, stripped of numbers/markers/labels
+        # Title: extract from before/after marker, paired Ordem line, or pre-marker lead lines,
+        # ignoring SAP priority/status/cycle noise lines ('Imediato', 'Geral', 'Uma vez', '(tempo/contador)...').
+        def _clean_title_segment(raw_seg: str) -> str:
+            s = NOTE_RE.sub(" ", raw_seg)
+            s = ORDER_RE.sub(" ", s)
+            s = LEAD_NUMBER_RE.sub(" ", s)
+            s = clean_spaces(s.strip(" -–|:"))
+            while True:
+                trimmed = SAP_TRAILING_META_RE.sub("", s).strip(" -–|:")
+                if trimmed == s:
+                    break
+                s = trimmed
+            if not s or SAP_HEADER_NOISE_RE.fullmatch(s):
+                return ""
+            return s
+
         title_parts: list[str] = []
         for k in range(0, self.marker_rel + 1):
             ln = self.lines[k]
             t = ln.text
-            cut_end = len(t)
+            lh = scan_labels(ln)
+            label_end = lh[0].lstart if lh else len(t)
             if k == self.marker_rel:
                 fm = _find_marker(t)
                 if fm:
-                    cut_end = fm[1].start()
-                    after = clean_spaces(t[fm[1].end():])
                     self.add_box("tipo", ln, fm[1].start(), fm[1].end())
-                    self._parse_marker_tail(after)
-            lh = scan_labels(ln)
-            if lh:
-                cut_end = min(cut_end, lh[0].lstart)
-            seg = t[:cut_end]
-            seg_clean = LEAD_NUMBER_RE.sub("", seg)
-            seg_clean = clean_spaces(seg_clean.strip(" -–|:"))
-            if seg_clean and not re.fullmatch(r"(Imediat[oa]|Geral|Prioridade.*)", seg_clean, re.I):
+                    before_seg = _clean_title_segment(t[: min(fm[1].start(), label_end)])
+                    after_raw = clean_spaces(t[fm[1].end():label_end])
+                    self._parse_marker_tail(after_raw)
+                    after_seg = _clean_title_segment(after_raw)
+                    chosen = before_seg or after_seg
+                    if chosen:
+                        title_parts.append(chosen)
+                        off = t.find(chosen)
+                        if off >= 0:
+                            self.add_box("titulo", ln, off, off + len(chosen))
+                    continue
+            seg_clean = _clean_title_segment(t[:label_end])
+            if seg_clean:
                 title_parts.append(seg_clean)
                 off = t.find(seg_clean)
-                self.add_box("titulo", ln, off, off + len(seg_clean))
-        if not title_parts and self.marker_rel + 1 < len(self.lines):
-            nxt = self.lines[self.marker_rel + 1]
-            if not scan_labels(nxt) and not FL_CODE_RE.search(nxt.text):
-                title_parts.append(clean_spaces(nxt.text))
-                self.add_box("titulo", nxt)
+                if off >= 0:
+                    self.add_box("titulo", ln, off, off + len(seg_clean))
+
+        if not title_parts:
+            # Check paired Ordem header line or non-noise header line right below marker
+            for k in range(self.marker_rel + 1, min(len(lines), self.marker_rel + 6)):
+                nxt = lines[k]
+                if scan_labels(nxt) or FL_CODE_RE.search(nxt.text):
+                    break
+                nt = nxt.text
+                pm = PAIRED_ORDER_LINE_RE.match(nt)
+                candidate_raw = nt[pm.end():] if pm else nt
+                cand = _clean_title_segment(candidate_raw)
+                if cand:
+                    title_parts.append(cand)
+                    off = nt.find(cand)
+                    if off >= 0:
+                        self.add_box("titulo", nxt, off, off + len(cand))
+                    break
         o.titulo = clean_spaces(" ".join(title_parts))[:500] or "(sem título)"
 
         # Simple labels
@@ -885,6 +977,12 @@ class RecordParser:
                 o.status_ordem = " ".join(dict.fromkeys(codes))
         if val("prioridade"):
             o.prioridade_sap = val("prioridade")[:40]
+        elif not o.prioridade_sap:
+            for ln in lines[self.marker_rel : min(len(lines), self.marker_rel + 4)]:
+                pm = re.fullmatch(r"\s*(Imediat[oa]|Geral|Normal|Alta|M[ée]dia|Baixa|Urgente|Uma\s+vez)\s*", ln.text, re.I)
+                if pm:
+                    o.prioridade_sap = clean_spaces(pm.group(1)).capitalize()
+                    break
         if val("tipo_ordem"):
             o.tipo_ordem_sap = val("tipo_ordem")[:120]
 
@@ -1141,7 +1239,7 @@ class RecordParser:
             elif current is not None:
                 t = clean_spaces(ln.text)
                 if t:
-                    current["descricao"] = clean_spaces(current["descricao"] + " " + t)[:2000]
+                    current["descricao"] = clean_spaces(current["descricao"] + " " + t)[:16000]
 
     def parse_jump(self, head: LineToken, body: list[LineToken]) -> None:
         o = self.o

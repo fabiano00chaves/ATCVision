@@ -51,10 +51,13 @@ import {
   Copy,
   Database,
   Download,
+  Eye,
+  FileCode2,
   FileSpreadsheet,
   FileText,
   Filter,
   Flame,
+  Globe,
   Layers,
   Loader2,
   Maximize2,
@@ -74,6 +77,7 @@ import { toast } from 'sonner'
 import { cn, copyToClipboard, downloadBlob } from '@/lib/utils'
 import { QuickbarPresetSelect } from '@/components/filters/QuickbarPresetSelect'
 import { PresetManagerModal } from '@/components/presets/PresetManagerModal'
+import { ReportPreviewDialog } from '@/components/reports/ReportPreviewDialog'
 
 const DAILY_DATE_MODE_KEY = 'atc_daily_date_mode_v1'
 
@@ -304,21 +308,99 @@ export function DailyReport() {
   const [exporting, setExporting] = useState<boolean>(false)
   const [textModalOpen, setTextModalOpen] = useState<boolean>(false)
   const [exportedText, setExportedText] = useState<string>('')
+  const [reportFieldKeys, setReportFieldKeys] = useState<string[]>([])
+  const [previewOpen, setPreviewOpen] = useState<boolean>(false)
+  const [previewHtml, setPreviewHtml] = useState<string>('')
+  const [previewTitle, setPreviewTitle] = useState<string>('Pré-visualização — Relatório Diário ATC')
+  const [previewScope, setPreviewScope] = useState<'all' | 'meeting'>('all')
+  const [previewLoading, setPreviewLoading] = useState<boolean>(false)
 
-  const DAILY_EXPORT_FIELDS = [
-    'nota_ordem',
-    'posicao_funcional',
-    'titulo_resumo',
-    'tipo',
-    'turno_abertura',
-    'datas_cronologia',
-    'pane',
-    'jump',
-    'defeito_causa',
-    'status_atc',
-    'executantes_hh',
-    'comentarios_atc',
-  ]
+  useEffect(() => {
+    reportsApi
+      .fields()
+      .then((list) => setReportFieldKeys(list.map((f) => f.key)))
+      .catch(() => {})
+  }, [])
+
+  const dailyExportFields = useMemo(() => {
+    const keySet = new Set(reportFieldKeys)
+    const hasGranularDesc =
+      keySet.size === 0 ||
+      keySet.has('descricao_notificacao') ||
+      keySet.has('texto_confirmacao')
+
+    const narrativeFields = hasGranularDesc
+      ? [
+          ...(keySet.size === 0 || keySet.has('descricao_notificacao') ? ['descricao_notificacao'] : []),
+          ...(keySet.size === 0 || keySet.has('texto_confirmacao') ? ['texto_confirmacao'] : []),
+        ]
+      : ['descricoes_longas']
+
+    return [
+      'nota_ordem',
+      'posicao_funcional',
+      'titulo_resumo',
+      ...narrativeFields,
+      'tipo',
+      'turno_abertura',
+      'datas_cronologia',
+      'pane',
+      'jump',
+      'defeito_causa',
+      'status_atc',
+      'executantes_hh',
+      'comentarios_atc',
+    ]
+  }, [reportFieldKeys])
+
+  const buildDailyHeaderTitle = (scopeOverride: 'all' | 'meeting') => {
+    const prefix = scopeOverride === 'meeting' ? 'Pauta Reunião Diária ATC' : 'Relatório Diário ATC'
+    let contextLabel = 'ATC Vision'
+    if (selectedDocIds.length > 0) {
+      const names = recentDocs
+        .filter((d) => selectedDocIds.includes(d.id))
+        .map((d) => d.filename)
+      contextLabel =
+        names.length === 1
+          ? names[0]
+          : names.length > 1
+            ? `${names.length} PDFs (${names[0]}, ...)`
+            : `${selectedDocIds.length} PDF(s)`
+    } else if (windowInfo?.label) {
+      contextLabel = windowInfo.label
+    }
+    return `${prefix} — ${contextLabel}`
+  }
+
+  const handlePreviewDaily = async (scopeOverride: 'all' | 'meeting' = 'all') => {
+    const headerTitle = buildDailyHeaderTitle(scopeOverride)
+    setPreviewTitle(headerTitle)
+    setPreviewScope(scopeOverride)
+    setPreviewOpen(true)
+    setPreviewLoading(true)
+    setPreviewHtml('')
+    try {
+      const res = await reportsApi.generate({
+        header_title: headerTitle,
+        selected_fields: dailyExportFields,
+        format: 'html',
+        scope: scopeOverride,
+        filters: filtersToReportJson(computedFilters),
+        include_atc_comments: true,
+        preview: true,
+      })
+      if (res.kind === 'blob') {
+        setPreviewHtml(await res.data.blob.text())
+      } else {
+        setPreviewHtml(`<pre>${res.data.text}</pre>`)
+      }
+    } catch (err: any) {
+      toast.error(err.message || 'Erro ao pré-visualizar relatório')
+      setPreviewOpen(false)
+    } finally {
+      setPreviewLoading(false)
+    }
+  }
 
   const handleExportDaily = async (
     fmt: ExportFormat,
@@ -326,26 +408,11 @@ export function DailyReport() {
   ) => {
     setExporting(true)
     try {
-      const prefix = scopeOverride === 'meeting' ? 'Pauta Reunião Diária ATC' : 'Relatório Diário ATC'
-      let contextLabel = 'ATC Vision'
-      if (selectedDocIds.length > 0) {
-        const names = recentDocs
-          .filter((d) => selectedDocIds.includes(d.id))
-          .map((d) => d.filename)
-        contextLabel =
-          names.length === 1
-            ? names[0]
-            : names.length > 1
-              ? `${names.length} PDFs (${names[0]}, ...)`
-              : `${selectedDocIds.length} PDF(s)`
-      } else if (windowInfo?.label) {
-        contextLabel = windowInfo.label
-      }
-      const headerTitle = `${prefix} — ${contextLabel}`
+      const headerTitle = buildDailyHeaderTitle(scopeOverride)
 
       const res = await reportsApi.generate({
         header_title: headerTitle,
-        selected_fields: DAILY_EXPORT_FIELDS,
+        selected_fields: dailyExportFields,
         format: fmt,
         scope: scopeOverride,
         filters: filtersToReportJson(computedFilters),
@@ -360,7 +427,16 @@ export function DailyReport() {
               ? 'Pauta da Reunião copiada para a área de transferência!'
               : fmt === 'markdown'
                 ? 'Markdown copiado para a área de transferência!'
-                : 'Resumo de turno copiado para a área de transferência!'
+                : 'Resumo de turno copiado para a área de transferência!',
+            {
+              action: {
+                label: 'Visualizar texto',
+                onClick: () => {
+                  setExportedText(res.data.text)
+                  setTextModalOpen(true)
+                },
+              },
+            }
           )
         } else {
           setExportedText(res.data.text)
@@ -405,22 +481,36 @@ export function DailyReport() {
   const activePreset = presets.find((p) => p.id === filters.preset_id)
 
   const renderExportMenuContent = () => (
-    <DropdownMenuContent align="end" className="w-64 text-xs">
+    <DropdownMenuContent align="end" className="w-72 text-xs">
       <DropdownMenuLabel className="text-[10px] uppercase tracking-wider text-muted-foreground">
         Rotina Completa (Filtros Atuais)
       </DropdownMenuLabel>
+      <DropdownMenuItem onClick={() => handlePreviewDaily('all')} className="gap-2 cursor-pointer">
+        <Eye className="size-4 text-primary" />
+        <div className="flex flex-col">
+          <span className="font-semibold text-primary">Pré-visualizar Relatório</span>
+          <span className="text-[10px] text-muted-foreground">Inspecionar HTML, Nota, Ordem e Confirmações</span>
+        </div>
+      </DropdownMenuItem>
       <DropdownMenuItem onClick={() => handleExportDaily('pdf', 'all')} className="gap-2 cursor-pointer">
         <FileText className="size-4 text-red-500" />
         <div className="flex flex-col">
           <span className="font-semibold">Relatório em PDF</span>
-          <span className="text-[10px] text-muted-foreground">Layout executivo A4</span>
+          <span className="text-[10px] text-muted-foreground">Layout executivo A4 completo</span>
         </div>
       </DropdownMenuItem>
       <DropdownMenuItem onClick={() => handleExportDaily('xlsx', 'all')} className="gap-2 cursor-pointer">
         <FileSpreadsheet className="size-4 text-emerald-600" />
         <div className="flex flex-col">
           <span className="font-semibold">Planilha Excel (.xlsx)</span>
-          <span className="text-[10px] text-muted-foreground">Com autofiltro e dados SAP</span>
+          <span className="text-[10px] text-muted-foreground">Com autofiltro, KPIs e dados SAP</span>
+        </div>
+      </DropdownMenuItem>
+      <DropdownMenuItem onClick={() => handleExportDaily('html', 'all')} className="gap-2 cursor-pointer">
+        <Globe className="size-4 text-indigo-500" />
+        <div className="flex flex-col">
+          <span className="font-semibold">Arquivo HTML Interativo</span>
+          <span className="text-[10px] text-muted-foreground">Página responsiva pronta para impressão</span>
         </div>
       </DropdownMenuItem>
       <DropdownMenuItem onClick={() => handleExportDaily('csv', 'all')} className="gap-2 cursor-pointer">
@@ -428,6 +518,13 @@ export function DailyReport() {
         <div className="flex flex-col">
           <span className="font-semibold">Arquivo CSV</span>
           <span className="text-[10px] text-muted-foreground">UTF-8 estruturado</span>
+        </div>
+      </DropdownMenuItem>
+      <DropdownMenuItem onClick={() => handleExportDaily('json', 'all')} className="gap-2 cursor-pointer">
+        <FileCode2 className="size-4 text-slate-500" />
+        <div className="flex flex-col">
+          <span className="font-semibold">Arquivo JSON</span>
+          <span className="text-[10px] text-muted-foreground">Exportação estruturada para integração</span>
         </div>
       </DropdownMenuItem>
       <DropdownMenuItem onClick={() => handleExportDaily('whatsapp', 'all')} className="gap-2 cursor-pointer">
@@ -449,6 +546,17 @@ export function DailyReport() {
       <DropdownMenuLabel className="text-[10px] uppercase tracking-wider text-violet-500">
         Pauta da Reunião Diária ({kpis?.meeting_count || 0})
       </DropdownMenuLabel>
+      <DropdownMenuItem
+        disabled={!kpis?.meeting_count}
+        onClick={() => handlePreviewDaily('meeting')}
+        className="gap-2 cursor-pointer"
+      >
+        <Eye className="size-4 text-violet-500" />
+        <div className="flex flex-col">
+          <span className="font-semibold">Pré-visualizar Pauta (HTML)</span>
+          <span className="text-[10px] text-muted-foreground">Revisar itens destacados antes de baixar</span>
+        </div>
+      </DropdownMenuItem>
       <DropdownMenuItem
         disabled={!kpis?.meeting_count}
         onClick={() => handleExportDaily('pdf', 'meeting')}
@@ -473,6 +581,17 @@ export function DailyReport() {
       </DropdownMenuItem>
       <DropdownMenuItem
         disabled={!kpis?.meeting_count}
+        onClick={() => handleExportDaily('html', 'meeting')}
+        className="gap-2 cursor-pointer"
+      >
+        <Globe className="size-4 text-violet-500" />
+        <div className="flex flex-col">
+          <span className="font-semibold">HTML Pauta da Reunião</span>
+          <span className="text-[10px] text-muted-foreground">Versão web / impressão da pauta</span>
+        </div>
+      </DropdownMenuItem>
+      <DropdownMenuItem
+        disabled={!kpis?.meeting_count}
         onClick={() => handleExportDaily('csv', 'meeting')}
         className="gap-2 cursor-pointer"
       >
@@ -491,6 +610,17 @@ export function DailyReport() {
         <div className="flex flex-col">
           <span className="font-semibold">WhatsApp Pauta da Reunião</span>
           <span className="text-[10px] text-muted-foreground">Resumo dos itens selecionados</span>
+        </div>
+      </DropdownMenuItem>
+      <DropdownMenuItem
+        disabled={!kpis?.meeting_count}
+        onClick={() => handleExportDaily('markdown', 'meeting')}
+        className="gap-2 cursor-pointer"
+      >
+        <FileText className="size-4 text-violet-500" />
+        <div className="flex flex-col">
+          <span className="font-semibold">Markdown Pauta da Reunião</span>
+          <span className="text-[10px] text-muted-foreground">Ata em Markdown dos itens destacados</span>
         </div>
       </DropdownMenuItem>
       {(kpis?.meeting_count || 0) > 0 && (
@@ -1071,6 +1201,18 @@ export function DailyReport() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <ReportPreviewDialog
+        open={previewOpen}
+        onOpenChange={setPreviewOpen}
+        title={previewTitle}
+        htmlContent={previewHtml}
+        loading={previewLoading}
+        exporting={exporting}
+        filenameBase={previewScope === 'meeting' ? 'pauta_reuniao_atc' : 'relatorio_diario_atc'}
+        onDownloadPdf={() => handleExportDaily('pdf', previewScope)}
+        onDownloadXlsx={() => handleExportDaily('xlsx', previewScope)}
+        onDownloadHtml={() => handleExportDaily('html', previewScope)}
+      />
     </div>
   )
 }

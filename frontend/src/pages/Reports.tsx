@@ -29,6 +29,7 @@ import {
   Copy,
   Database,
   Download,
+  Eye,
   FileCode2,
   FileSpreadsheet,
   FileText,
@@ -39,11 +40,13 @@ import {
   Save,
   Send,
   Share2,
+  Sparkles,
   Trash2,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn, copyToClipboard, downloadBlob } from '@/lib/utils'
 import { GROUPING_LABELS } from '@/lib/labels'
+import { ReportPreviewDialog } from '@/components/reports/ReportPreviewDialog'
 
 export function Reports() {
   const [filters, setFilters] = useState<OccurrenceFilters>({})
@@ -67,6 +70,11 @@ export function Reports() {
   const [textPreviewOpen, setTextPreviewOpen] = useState(false)
   const [generatedText, setGeneratedText] = useState('')
   const [generating, setGenerating] = useState(false)
+
+  // HTML visual preview modal
+  const [htmlPreviewOpen, setHtmlPreviewOpen] = useState(false)
+  const [htmlPreviewContent, setHtmlPreviewContent] = useState('')
+  const [previewLoading, setPreviewLoading] = useState(false)
 
   // Save new template modal
   const [saveTemplateOpen, setSaveTemplateOpen] = useState(false)
@@ -146,18 +154,22 @@ export function Reports() {
     )
   }
 
+  const buildGenerateRequest = (fmt: ExportFormat, preview = false): GenerateRequest => ({
+    template_id: selectedTemplateId || undefined,
+    selected_fields: selectedFieldKeys.length > 0 ? selectedFieldKeys : undefined,
+    grouping_field: groupingField,
+    header_title: headerTitle,
+    include_atc_comments: includeComments,
+    format: fmt,
+    scope: scope,
+    filters: filtersToReportJson(filters),
+    ...(preview ? { preview: true } : {}),
+  })
+
   const handleGenerate = async (fmt: ExportFormat) => {
+    setExportFormat(fmt)
     setGenerating(true)
-    const req: GenerateRequest = {
-      template_id: selectedTemplateId || undefined,
-      selected_fields: selectedFieldKeys,
-      grouping_field: groupingField,
-      header_title: headerTitle,
-      include_atc_comments: includeComments,
-      format: fmt,
-      scope: scope,
-      filters: filtersToReportJson(filters),
-    }
+    const req = buildGenerateRequest(fmt, false)
 
     try {
       const res = await reportsApi.generate(req)
@@ -174,6 +186,77 @@ export function Reports() {
     } finally {
       setGenerating(false)
     }
+  }
+
+  const handlePreviewHtml = async () => {
+    setHtmlPreviewOpen(true)
+    setPreviewLoading(true)
+    setHtmlPreviewContent('')
+    try {
+      const res = await reportsApi.generate(buildGenerateRequest('html', true))
+      if (res.kind === 'blob') {
+        setHtmlPreviewContent(await res.data.blob.text())
+      } else {
+        setHtmlPreviewContent(`<pre>${res.data.text}</pre>`)
+      }
+    } catch (err: any) {
+      toast.error(err.message || 'Erro ao pré-visualizar relatório')
+      setHtmlPreviewOpen(false)
+    } finally {
+      setPreviewLoading(false)
+    }
+  }
+
+  const availableKeySet = new Set(fields.map((f) => f.key))
+  const hasNotaOrdem =
+    selectedFieldKeys.includes('nota_ordem') ||
+    (selectedFieldKeys.includes('numero_nota') && selectedFieldKeys.includes('numero_ordem'))
+  const hasNotifDesc =
+    selectedFieldKeys.includes('descricao_notificacao') || selectedFieldKeys.includes('descricoes_longas')
+  const hasConfText =
+    selectedFieldKeys.includes('texto_confirmacao') || selectedFieldKeys.includes('descricoes_longas')
+  const missingCoreSapFields = !hasNotaOrdem || !hasNotifDesc || !hasConfText
+
+  const applySapEssentials = () => {
+    const base = [
+      'nota_ordem',
+      'posicao_funcional',
+      'titulo_resumo',
+      ...(availableKeySet.has('descricao_notificacao') ? ['descricao_notificacao'] : []),
+      ...(availableKeySet.has('texto_confirmacao') ? ['texto_confirmacao'] : []),
+      ...(!availableKeySet.has('descricao_notificacao') && !availableKeySet.has('texto_confirmacao')
+        ? ['descricoes_longas']
+        : []),
+      'pane',
+      'jump',
+      'defeito_causa',
+      'executantes_hh',
+      'comentarios_atc',
+    ]
+    const next = base.filter((k) => availableKeySet.size === 0 || availableKeySet.has(k))
+    setSelectedFieldKeys(next)
+  }
+
+  const ensureCoreSapFields = () => {
+    setSelectedFieldKeys((prev) => {
+      const next = new Set(prev)
+      if (!hasNotaOrdem) {
+        if (availableKeySet.has('nota_ordem')) next.add('nota_ordem')
+        else {
+          if (availableKeySet.has('numero_nota')) next.add('numero_nota')
+          if (availableKeySet.has('numero_ordem')) next.add('numero_ordem')
+        }
+      }
+      if (!hasNotifDesc) {
+        if (availableKeySet.has('descricao_notificacao')) next.add('descricao_notificacao')
+        else if (availableKeySet.has('descricoes_longas')) next.add('descricoes_longas')
+      }
+      if (!hasConfText) {
+        if (availableKeySet.has('texto_confirmacao')) next.add('texto_confirmacao')
+        else if (availableKeySet.has('descricoes_longas')) next.add('descricoes_longas')
+      }
+      return Array.from(next)
+    })
   }
 
   const handleSaveTemplate = async () => {
@@ -371,12 +454,76 @@ export function Reports() {
 
           {/* Column 2: Field Selection Checklist */}
           <Card className="md:col-span-2 shadow-2xs p-4 space-y-3">
-            <div>
-              <h3 className="text-xs font-semibold">Colunas e Campos Incluídos no Relatório</h3>
-              <p className="text-[11px] text-muted-foreground">
-                Selecione os dados técnicos exibidos em PDF, Excel, CSV, HTML, JSON, WhatsApp e Markdown
-              </p>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="text-xs font-semibold">Colunas e Campos Incluídos no Relatório</h3>
+                  <Badge variant="outline" className="text-[10px] font-mono">
+                    {selectedFieldKeys.length}/{fields.length}
+                  </Badge>
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Selecione os dados técnicos exibidos em PDF, Excel, CSV, HTML, JSON, WhatsApp e Markdown
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={applySapEssentials}
+                  className="h-6 text-[10px] gap-1 border-primary/40 text-primary hover:bg-primary/10"
+                  title="Seleciona Nota/Ordem, Posição Funcional, Título, Descrição da Notificação, Textos das Confirmações, Pane, Jump e Parecer"
+                >
+                  <Sparkles className="size-3" /> Essenciais SAP
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => setSelectedFieldKeys(fields.filter((f) => f.default).map((f) => f.key))}
+                  className="h-6 text-[10px]"
+                >
+                  Padrões
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => setSelectedFieldKeys(fields.map((f) => f.key))}
+                  className="h-6 text-[10px]"
+                >
+                  Todos
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => setSelectedFieldKeys([])}
+                  className="h-6 text-[10px] text-muted-foreground"
+                >
+                  Limpar
+                </Button>
+              </div>
             </div>
+
+            {missingCoreSapFields && (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-md border border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-800 dark:text-amber-200">
+                <span>
+                  Inclua <strong>Nota/Ordem</strong>, <strong>Descrição da Notificação</strong> e{' '}
+                  <strong>Textos das Confirmações</strong> para exportação completa dos relatos SAP.
+                </span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={ensureCoreSapFields}
+                  className="h-6 text-[10px] border-amber-500/40 hover:bg-amber-500/20 shrink-0"
+                >
+                  Incluir Agora
+                </Button>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
               {fields.map((f) => {
@@ -394,7 +541,7 @@ export function Reports() {
                       onChange={() => toggleField(f.key)}
                       className="size-3.5"
                     />
-                    <span>{f.label}</span>
+                    <span className="flex-1">{f.label}</span>
                   </label>
                 )
               })}
@@ -404,13 +551,30 @@ export function Reports() {
 
         {/* 1-Click Export Actions */}
         <Card className="shadow-2xs p-4 bg-muted/20 border-dashed">
-          <div className="flex items-center justify-between mb-3">
-            <h3 className="text-xs font-semibold">Exportação Instantânea (1 Clique)</h3>
-            {matchingCount !== null && (
-              <span className="text-[11px] text-muted-foreground">
-                Exportando <strong className="text-foreground font-mono">{matchingCount}</strong> ocorrência(s)
-              </span>
-            )}
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div className="flex items-center gap-2">
+              <h3 className="text-xs font-semibold">Pré-visualização &amp; Exportação (1 Clique)</h3>
+              {matchingCount !== null && (
+                <span className="text-[11px] text-muted-foreground">
+                  · Exportando <strong className="text-foreground font-mono">{matchingCount}</strong> ocorrência(s)
+                </span>
+              )}
+            </div>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={handlePreviewHtml}
+              disabled={generating || previewLoading}
+              className="h-7 px-2.5 text-xs font-semibold border-primary/50 text-primary hover:bg-primary/10"
+            >
+              {previewLoading ? (
+                <Loader2 className="size-3.5 animate-spin mr-1.5" />
+              ) : (
+                <Eye className="size-3.5 mr-1.5" />
+              )}
+              Pré-visualizar Relatório
+            </Button>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
             <Button
@@ -574,6 +738,18 @@ export function Reports() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ReportPreviewDialog
+        open={htmlPreviewOpen}
+        onOpenChange={setHtmlPreviewOpen}
+        title={headerTitle}
+        htmlContent={htmlPreviewContent}
+        loading={previewLoading}
+        exporting={generating}
+        onDownloadPdf={() => handleGenerate('pdf')}
+        onDownloadXlsx={() => handleGenerate('xlsx')}
+        onDownloadHtml={() => handleGenerate('html')}
+      />
     </div>
   </div>
   )
