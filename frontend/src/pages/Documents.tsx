@@ -498,7 +498,7 @@ export function Documents() {
         {/* Filter and View Toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-border/40 text-xs">
           {/* Search Box */}
-          <div className="relative flex-1 min-w-[200px] max-w-sm">
+          <div className="relative flex-1 min-w-0 w-full sm:w-auto sm:min-w-[200px] max-w-sm">
             <Search className="absolute left-2.5 top-2 size-3.5 text-muted-foreground" />
             <Input
               value={search}
@@ -703,14 +703,14 @@ export function Documents() {
                       <table className="w-full text-left text-xs">
                         <thead className="bg-muted/20 border-b text-muted-foreground text-[10px] uppercase tracking-wider">
                           <tr>
-                            <th className="p-2.5 w-8 text-center"></th>
-                            <th className="p-2.5">Nome do Arquivo & Status</th>
-                            <th className="p-2.5">Período de Turno</th>
-                            <th className="p-2.5">Emissão</th>
-                            <th className="p-2.5 text-center">Páginas</th>
-                            <th className="p-2.5 text-center">Ocorrências</th>
-                            <th className="p-2.5">Tamanho em Disco</th>
-                            <th className="p-2.5 text-right">Ações</th>
+                            <th className="p-2 w-8 text-center"></th>
+                            <th className="p-2">Nome do Arquivo &amp; Status</th>
+                            <th className="p-2 hidden md:table-cell">Período de Turno</th>
+                            <th className="p-2 hidden xl:table-cell">Emissão</th>
+                            <th className="p-2 text-center hidden sm:table-cell">Págs</th>
+                            <th className="p-2 text-center">Ocorr.</th>
+                            <th className="p-2 hidden 2xl:table-cell">Disco</th>
+                            <th className="p-2 text-right">Ações</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-border/30">
@@ -753,13 +753,13 @@ export function Documents() {
                         title="Selecionar todos os visíveis"
                       />
                     </th>
-                    <th className="p-3">Nome do Arquivo</th>
-                    <th className="p-3">Período de Turno</th>
-                    <th className="p-3">Emissão</th>
-                    <th className="p-3 text-center">Páginas</th>
-                    <th className="p-3 text-center">Ocorrências</th>
-                    <th className="p-3">Tamanho em Disco</th>
-                    <th className="p-3 text-right">Ações</th>
+                    <th className="p-2">Nome do Arquivo</th>
+                    <th className="p-2 hidden md:table-cell">Período de Turno</th>
+                    <th className="p-2 hidden xl:table-cell">Emissão</th>
+                    <th className="p-2 text-center hidden sm:table-cell">Págs</th>
+                    <th className="p-2 text-center">Ocorr.</th>
+                    <th className="p-2 hidden 2xl:table-cell">Disco</th>
+                    <th className="p-2 text-right">Ações</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/40">
@@ -825,8 +825,8 @@ export function Documents() {
 
       {/* Floating Batch Action Bar when documents are selected */}
       {selectedDocIds.length > 0 && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 bg-popover/95 border border-primary/30 backdrop-blur-md px-4 py-2.5 rounded-xl shadow-xl flex items-center gap-3 text-xs animate-in slide-in-from-bottom-3 duration-200">
-          <div className="flex items-center gap-2 pr-2 border-r">
+        <div className="fixed bottom-3 left-1/2 -translate-x-1/2 z-40 max-w-[calc(100vw-1rem)] bg-popover/95 border border-primary/30 backdrop-blur-md px-3 py-2 rounded-xl shadow-xl flex flex-wrap items-center justify-center gap-2 text-xs animate-in slide-in-from-bottom-3 duration-200">
+          <div className="flex items-center gap-2 pr-2 sm:border-r">
             <div className="size-5 rounded-full bg-primary text-primary-foreground font-bold flex items-center justify-center text-[11px]">
               {selectedDocIds.length}
             </div>
@@ -922,7 +922,7 @@ export function Documents() {
           if (!reprocessingBatch) setReprocessOpen(open)
         }}
       >
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent className="sm:max-w-lg max-w-[95vw] max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="text-sm font-semibold flex items-center gap-2">
               <RefreshCw className={cn('size-4 text-sky-600', reprocessingBatch && 'animate-spin')} />
@@ -1135,7 +1135,7 @@ function DocumentRow({
         isSelected && 'bg-primary/5'
       )}
     >
-      <td className="p-2.5 text-center">
+      <td className="p-2 text-center">
         <input
           type="checkbox"
           checked={isSelected}
@@ -1145,7 +1145,7 @@ function DocumentRow({
       </td>
 
       {/* Filename & Binary Status */}
-      <td className="p-2.5 font-medium text-foreground">
+      <td className="p-2 font-medium text-foreground">
         <div className="flex items-center gap-2">
           {doc.has_binary ? (
             <FileText className="size-4 text-primary shrink-0" />
@@ -1156,7 +1156,7 @@ function DocumentRow({
           )}
 
           <div className="flex flex-col overflow-hidden">
-            <span className="truncate max-w-sm sm:max-w-md font-mono text-[11px] text-foreground">
+            <span className="truncate max-w-[150px] sm:max-w-[200px] lg:max-w-[240px] xl:max-w-[280px] font-mono text-[11px] text-foreground">
               {doc.filename}
             </span>
             <div className="flex items-center gap-1.5 mt-0.5">
@@ -1186,7 +1186,7 @@ function DocumentRow({
       </td>
 
       {/* Shift Period */}
-      <td className="p-2.5 text-muted-foreground text-[11px] whitespace-nowrap">
+      <td className="p-2 text-muted-foreground text-[11px] whitespace-nowrap hidden md:table-cell">
         {doc.report_period_start ? (
           <span>
             {fmtNaiveDateTime(doc.report_period_start)}
@@ -1199,22 +1199,22 @@ function DocumentRow({
       </td>
 
       {/* Emission Date */}
-      <td className="p-2.5 text-muted-foreground text-[11px] whitespace-nowrap">
+      <td className="p-2 text-muted-foreground text-[11px] whitespace-nowrap hidden xl:table-cell">
         {doc.emitted_at ? fmtNaiveDateTime(doc.emitted_at) : '-'}
       </td>
 
       {/* Pages */}
-      <td className="p-2.5 text-center font-mono text-muted-foreground text-[11px]">
+      <td className="p-2 text-center font-mono text-muted-foreground text-[11px] hidden sm:table-cell">
         {doc.page_count}
       </td>
 
       {/* Occurrences count */}
-      <td className="p-2.5 text-center font-bold font-mono text-primary text-xs">
+      <td className="p-2 text-center font-bold font-mono text-primary text-xs">
         {doc.occurrence_count}
       </td>
 
       {/* Size / Status Badge */}
-      <td className="p-2.5 text-[11px] font-mono">
+      <td className="p-2 text-[11px] font-mono hidden 2xl:table-cell">
         {doc.has_binary ? (
           <Badge variant="outline" className="text-[10px] font-mono font-normal">
             {formatBytes(doc.file_size_bytes)}
@@ -1227,7 +1227,7 @@ function DocumentRow({
       </td>
 
       {/* Actions */}
-      <td className="p-2.5 text-right">
+      <td className="p-2 text-right whitespace-nowrap">
         <div className="flex items-center justify-end gap-1">
           <Button
             size="xs"

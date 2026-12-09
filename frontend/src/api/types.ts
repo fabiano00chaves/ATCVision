@@ -501,8 +501,18 @@ export type ReportFieldKey =
   | 'grupo_planejamento'
   | 'descricoes_longas'
 export type ReportScope = 'relevant_or_analyze' | 'relevant' | 'analyze' | 'meeting' | 'all'
+export type ReportOrientation = 'portrait' | 'landscape'
+export type ReportLayoutMode = 'auto' | 'cards' | 'table'
 
-export interface ReportTemplate {
+export interface ReportLayoutOptions {
+  orientation?: ReportOrientation
+  page_break_per_group?: boolean
+  layout_mode?: ReportLayoutMode
+  show_kpis?: boolean
+  hide_empty_fields?: boolean
+}
+
+export interface ReportTemplate extends ReportLayoutOptions {
   id: string
   name: string
   description: string
@@ -514,6 +524,8 @@ export interface ReportTemplate {
 }
 
 export type ReportTemplateInput = Omit<ReportTemplate, 'id'>
+export type ReportTemplateCreate = ReportTemplateInput
+export type ReportTemplateUpdate = Partial<ReportTemplateInput>
 
 export interface ReportField {
   key: string
@@ -524,12 +536,13 @@ export interface ReportField {
 /** filters serialized as JSON (arrays for csv params) */
 export type ReportFilters = Omit<OccurrenceFilters, 'sort'> & { sort?: SortKey }
 
-export interface GenerateRequest {
+export interface GenerateRequest extends ReportLayoutOptions {
   template_id?: string
   selected_fields?: string[]
   grouping_field?: string
   include_atc_comments?: boolean
   header_title?: string
+  subtitle?: string
   format: ExportFormat
   scope: ReportScope
   filters: ReportFilters

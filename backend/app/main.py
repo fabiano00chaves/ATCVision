@@ -100,6 +100,43 @@ async def lifespan(app: FastAPI):
                     await conn.execute(text(idx_ddl))
                 except Exception as idx_err:
                     log.debug("Index creation notice: %s", idx_err)
+
+            # 2.2 Idempotent column migrations for report_templates
+            if is_sqlite:
+                rt_res = await conn.execute(text("PRAGMA table_info(report_templates)"))
+                rt_cols = {row[1] for row in rt_res.fetchall()}
+            else:
+                rt_res = await conn.execute(
+                    text(
+                        "SELECT column_name FROM information_schema.columns "
+                        "WHERE table_name = 'report_templates'"
+                    )
+                )
+                rt_cols = {row[0] for row in rt_res.fetchall()}
+
+            rt_migrations = []
+            if "orientation" not in rt_cols:
+                rt_migrations.append(
+                    "ALTER TABLE report_templates ADD COLUMN orientation VARCHAR(16) NOT NULL DEFAULT 'landscape'"
+                )
+            if "page_break_per_group" not in rt_cols:
+                rt_migrations.append(
+                    "ALTER TABLE report_templates ADD COLUMN page_break_per_group BOOLEAN NOT NULL DEFAULT FALSE"
+                )
+            if "layout_mode" not in rt_cols:
+                rt_migrations.append(
+                    "ALTER TABLE report_templates ADD COLUMN layout_mode VARCHAR(16) NOT NULL DEFAULT 'auto'"
+                )
+            if "show_kpis" not in rt_cols:
+                rt_migrations.append(
+                    "ALTER TABLE report_templates ADD COLUMN show_kpis BOOLEAN NOT NULL DEFAULT TRUE"
+                )
+            if "hide_empty_fields" not in rt_cols:
+                rt_migrations.append(
+                    "ALTER TABLE report_templates ADD COLUMN hide_empty_fields BOOLEAN NOT NULL DEFAULT FALSE"
+                )
+            for ddl in rt_migrations:
+                await conn.execute(text(ddl))
     except Exception as e:
         log.error("Error creating/migrating tables in lifespan: %s", e)
 

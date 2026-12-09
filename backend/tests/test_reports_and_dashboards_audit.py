@@ -648,3 +648,215 @@ async def test_all_7_formats_tree_and_date_sorting_parity(client: AsyncClient):
         ]
         assert_subsequence(text, group_markers, f"grouping=posicao_funcional/{fmt}")
         assert_subsequence(text, ["TREE-2-10-OLD", "TREE-2-10-NEW"], f"grouping=posicao_funcional/{fmt} date tie")
+
+
+@pytest.mark.asyncio
+async def test_report_layout_customizations_and_template_persistence(client: AsyncClient):
+    async with async_session_factory() as db:
+        rows = [
+            Occurrence(
+                unique_sap_key="LAY-BOF1",
+                tipo_ocorrencia="CORRETIVA",
+                numero_nota="940000000001",
+                numero_ordem="840000000001",
+                titulo="Layout Card BOF1",
+                arvore_planta="BOF1",
+                posicao_funcional="BT-ST-BOF1-01-01",
+                data_abertura=date(2026, 12, 8),
+                hora_abertura=time(8, 0),
+                abertura_timestamp=datetime(2026, 12, 8, 8, 0),
+                teve_pane=True,
+                duracao_pane_min=45.0,
+                hh_total_minutos=90,
+                equipamento_codigo="EQ-BOF-01",
+                descricao_longa_notificacao="Falha detalhada BOF1",
+            ),
+            Occurrence(
+                unique_sap_key="LAY-CCS1",
+                tipo_ocorrencia="CORRETIVA",
+                numero_nota="940000000002",
+                numero_ordem="840000000002",
+                titulo="Layout Card CCS1",
+                arvore_planta="CCS1",
+                posicao_funcional="BT-ST-CCS1-01-01",
+                data_abertura=date(2026, 12, 8),
+                hora_abertura=time(9, 0),
+                abertura_timestamp=datetime(2026, 12, 8, 9, 0),
+                teve_pane=False,
+                hh_total_minutos=30,
+            ),
+            Occurrence(
+                unique_sap_key="LAY-SLM1",
+                tipo_ocorrencia="CORRETIVA",
+                numero_nota="940000000003",
+                numero_ordem="840000000003",
+                titulo="Layout Card SLM1",
+                arvore_planta="SLM1",
+                posicao_funcional="BT-ST-SLM1-01-01",
+                data_abertura=date(2026, 12, 8),
+                hora_abertura=time(10, 0),
+                abertura_timestamp=datetime(2026, 12, 8, 10, 0),
+                teve_pane=False,
+            ),
+        ]
+        db.add_all(rows)
+        await db.commit()
+        occ_ids = [r.id for r in rows]
+
+    login_resp = await client.post(
+        "/api/v1/auth/login",
+        json={"email": settings.ADMIN_EMAIL, "password": settings.ADMIN_PASSWORD},
+    )
+    cookies = login_resp.cookies
+    headers = {"X-ATC-Client": "web"}
+
+    # 1. Template CRUD persistence for layout options
+    r_create = await client.post(
+        "/api/v1/report-templates",
+        json={
+            "name": "Template Retrato Executivo",
+            "description": "1 área por página",
+            "selected_fields": ["nota_ordem", "posicao_funcional", "titulo_resumo", "equipamento", "comentarios_atc"],
+            "grouping_field": "arvore_planta",
+            "orientation": "portrait",
+            "page_break_per_group": True,
+            "layout_mode": "cards",
+            "show_kpis": False,
+            "hide_empty_fields": True,
+        },
+        cookies=cookies,
+        headers=headers,
+    )
+    assert r_create.status_code == 201
+    tmpl = r_create.json()
+    assert tmpl["orientation"] == "portrait"
+    assert tmpl["page_break_per_group"] is True
+    assert tmpl["layout_mode"] == "cards"
+    assert tmpl["show_kpis"] is False
+    assert tmpl["hide_empty_fields"] is True
+    tmpl_id = tmpl["id"]
+
+    # Update one option and verify GET persistence
+    r_upd = await client.put(
+        f"/api/v1/report-templates/{tmpl_id}",
+        json={"layout_mode": "auto"},
+        cookies=cookies,
+        headers=headers,
+    )
+    assert r_upd.status_code == 200 and r_upd.json()["layout_mode"] == "auto"
+
+    # 2. PDF via template (inherits portrait, page_break_per_group=True, show_kpis=False, hide_empty_fields=True)
+    r_pdf_port = await client.post(
+        "/api/v1/reports/generate",
+        json={
+            "format": "pdf",
+            "template_id": tmpl_id,
+            "occurrence_ids": occ_ids,
+            "subtitle": "Últimos 3 dias | Árvore de cadastro",
+        },
+        cookies=cookies,
+        headers=headers,
+    )
+    assert r_pdf_port.status_code == 200
+    doc_port = fitz.open(stream=r_pdf_port.content, filetype="pdf")
+    assert len(doc_port) >= 3  # 3 groups -> at least 3 pages with page_break_per_group=True
+    rect_port = doc_port[0].rect
+    assert rect_port.width < rect_port.height
+    pdf_port_text = "\n".join(p.get_text() for p in doc_port)
+    assert "Últimos 3 dias | Árvore de cadastro" in pdf_port_text
+    assert "1 ocorrência | 1 pane(s) (45 min) | 1.5h HH" in pdf_port_text
+    assert "Página 1 de" in pdf_port_text
+    # Empty Comentários field is hidden when hide_empty_fields=True
+    assert "Comentários e Parecer Técnico do ATC" not in pdf_port_text
+    # Show KPIs=False hides global KPI summary row ("HH Total:")
+    assert "HH Total:" not in pdf_port_text
+
+    # 3. Override template to landscape + layout_mode="table" + show_kpis=True + page_break_per_group=False
+    r_pdf_land = await client.post(
+        "/api/v1/reports/generate",
+        json={
+            "format": "pdf",
+            "template_id": tmpl_id,
+            "occurrence_ids": occ_ids,
+            "orientation": "landscape",
+            "page_break_per_group": False,
+            "layout_mode": "table",
+            "show_kpis": True,
+        },
+        cookies=cookies,
+        headers=headers,
+    )
+    assert r_pdf_land.status_code == 200
+    doc_land = fitz.open(stream=r_pdf_land.content, filetype="pdf")
+    assert len(doc_land) == 1
+    rect_land = doc_land[0].rect
+    assert rect_land.width > rect_land.height
+    assert "HH Total:" in doc_land[0].get_text()
+
+    # 4. HTML customizations: portrait @page, group-page-break, subtotal, hide_empty_fields, show_kpis=False, cards vs table
+    r_html_port = await client.post(
+        "/api/v1/reports/generate",
+        json={
+            "format": "html",
+            "occurrence_ids": occ_ids,
+            "selected_fields": ["nota_ordem", "titulo_resumo", "equipamento", "comentarios_atc"],
+            "grouping_field": "arvore_planta",
+            "orientation": "portrait",
+            "page_break_per_group": True,
+            "layout_mode": "cards",
+            "show_kpis": False,
+            "hide_empty_fields": True,
+            "subtitle": "Janela Turno A",
+        },
+        cookies=cookies,
+        headers=headers,
+    )
+    assert r_html_port.status_code == 200
+    h_port = r_html_port.text
+    assert "@page { size: A4 portrait;" in h_port
+    assert "max-width: 900px" in h_port
+    assert "group-page-break" in h_port
+    assert "Janela Turno A" in h_port
+    assert "1 ocorrência | 1 pane(s) (45 min) | 1.5h HH" in h_port
+    assert 'class="kpis"' not in h_port
+    assert "Comentários e Parecer Técnico do ATC" not in h_port
+    assert 'class="occ-card"' in h_port
+
+    r_html_tbl = await client.post(
+        "/api/v1/reports/generate",
+        json={
+            "format": "html",
+            "occurrence_ids": occ_ids,
+            "selected_fields": ["nota_ordem", "titulo_resumo", "descricao_notificacao"],
+            "grouping_field": "arvore_planta",
+            "orientation": "landscape",
+            "page_break_per_group": False,
+            "layout_mode": "table",
+            "show_kpis": True,
+        },
+        cookies=cookies,
+        headers=headers,
+    )
+    assert r_html_tbl.status_code == 200
+    h_tbl = r_html_tbl.text
+    assert "@page { size: A4 landscape;" in h_tbl
+    assert 'class="data-table"' in h_tbl
+    assert 'class="kpis"' in h_tbl
+
+    # 5. XLSX subtitle & orientation
+    r_xlsx = await client.post(
+        "/api/v1/reports/generate",
+        json={
+            "format": "xlsx",
+            "occurrence_ids": occ_ids,
+            "orientation": "portrait",
+            "subtitle": "Subtitulo Excel",
+        },
+        cookies=cookies,
+        headers=headers,
+    )
+    assert r_xlsx.status_code == 200
+    wb = openpyxl.load_workbook(io.BytesIO(r_xlsx.content))
+    ws = wb["Ocorrências"]
+    assert "Subtitulo Excel" in str(ws.cell(row=1, column=1).value)
+    assert ws.page_setup.orientation == ws.ORIENTATION_PORTRAIT

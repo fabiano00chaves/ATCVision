@@ -22,6 +22,12 @@ import {
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { ReportPreviewDialog } from '@/components/reports/ReportPreviewDialog'
+import {
+  DEFAULT_LAYOUT_PREFS,
+  formatLayoutMetaBadges,
+  ReportLayoutControls,
+  type ResolvedReportLayoutPrefs,
+} from '@/components/reports/ReportLayoutControls'
 import { PREFERRED_PRESET_KEY, presetToFilters } from '@/lib/presets'
 import { copyToClipboard, downloadBlob } from '@/lib/utils'
 import {
@@ -43,6 +49,7 @@ import { toast } from 'sonner'
 const QUICK_REPORT_DAYS_KEY = 'atc_quick_report_days'
 const QUICK_REPORT_SORT_KEY = 'atc_quick_report_sort'
 const QUICK_REPORT_GROUP_KEY = 'atc_quick_report_group'
+const QUICK_REPORT_PREFS_KEY = 'atc_quick_report_prefs'
 
 const QUICK_SORT_OPTIONS: { value: SortKey; label: string }[] = [
   { value: 'arvore_abertura_asc', label: 'Árvore de cadastro → Data (crescente)' },
@@ -87,6 +94,26 @@ function readInitialGroup(): GroupingField {
   return 'area_operacional'
 }
 
+function readInitialVisualPrefs(): ResolvedReportLayoutPrefs {
+  try {
+    const raw = localStorage.getItem(QUICK_REPORT_PREFS_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      return {
+        orientation: parsed.orientation === 'portrait' ? 'portrait' : 'landscape',
+        page_break_per_group: Boolean(parsed.page_break_per_group),
+        layout_mode:
+          parsed.layout_mode === 'cards' || parsed.layout_mode === 'table'
+            ? parsed.layout_mode
+            : 'auto',
+        show_kpis: parsed.show_kpis !== false,
+        hide_empty_fields: Boolean(parsed.hide_empty_fields),
+      }
+    }
+  } catch {}
+  return DEFAULT_LAYOUT_PREFS
+}
+
 function pickInitialPresetId(list: Preset[]): string {
   try {
     const preferred = localStorage.getItem(PREFERRED_PRESET_KEY)
@@ -109,6 +136,7 @@ export function QuickReportModal({ open, onOpenChange }: QuickReportModalProps) 
   const [dateMode, setDateMode] = useState<DateMode>('atividade')
   const [sortKey, setSortKey] = useState<SortKey>(readInitialSort)
   const [groupingField, setGroupingField] = useState<GroupingField>(readInitialGroup)
+  const [visualPrefs, setVisualPrefs] = useState<ResolvedReportLayoutPrefs>(readInitialVisualPrefs)
   const [ignoreTriage, setIgnoreTriage] = useState<boolean>(true)
 
   const [windowInfo, setWindowInfo] = useState<DailyWindow | null>(null)
@@ -169,6 +197,13 @@ export function QuickReportModal({ open, onOpenChange }: QuickReportModalProps) 
     setGroupingField(next)
     try {
       localStorage.setItem(QUICK_REPORT_GROUP_KEY, next)
+    } catch {}
+  }
+
+  const updateVisualPrefs = (next: ResolvedReportLayoutPrefs) => {
+    setVisualPrefs(next)
+    try {
+      localStorage.setItem(QUICK_REPORT_PREFS_KEY, JSON.stringify(next))
     } catch {}
   }
 
@@ -262,14 +297,26 @@ export function QuickReportModal({ open, onOpenChange }: QuickReportModalProps) 
     return `Relatório Rápido — ${presetLabel} (${days} ${days === 1 ? 'dia' : 'dias'})`
   }, [selectedPreset, days])
 
+  const subtitle = useMemo(() => {
+    const sortLabel = QUICK_SORT_OPTIONS.find((o) => o.value === sortKey)?.label || sortKey
+    const winLabel = windowInfo?.label || 'Janela padrão'
+    return `${winLabel} | ${sortLabel}`
+  }, [windowInfo?.label, sortKey])
+
   const buildRequest = (format: ExportFormat, preview = false): GenerateRequest => ({
     header_title: headerTitle,
+    subtitle,
     selected_fields: selectedFields,
     grouping_field: groupingField,
     include_atc_comments: true,
     format,
     scope: 'all',
     filters: filtersToReportJson(computedFilters),
+    orientation: visualPrefs.orientation,
+    page_break_per_group: groupingField !== 'none' && visualPrefs.page_break_per_group,
+    layout_mode: visualPrefs.layout_mode,
+    show_kpis: visualPrefs.show_kpis,
+    hide_empty_fields: visualPrefs.hide_empty_fields,
     ...(preview ? { preview: true } : {}),
   })
 
@@ -329,7 +376,7 @@ export function QuickReportModal({ open, onOpenChange }: QuickReportModalProps) 
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent className="sm:max-w-lg max-w-[95vw] max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="text-sm font-semibold flex items-center gap-2">
               <Zap className="size-4 text-amber-500" />
@@ -453,7 +500,7 @@ export function QuickReportModal({ open, onOpenChange }: QuickReportModalProps) 
                 </div>
               </div>
 
-              <div className="flex items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
                   <Button
                     type="button"
@@ -546,7 +593,15 @@ export function QuickReportModal({ open, onOpenChange }: QuickReportModalProps) 
               </div>
             </div>
 
-            {/* 4. Agile Triage Bypass Toggle */}
+            {/* 4. Visual / Print Layout Customizations */}
+            <ReportLayoutControls
+              value={visualPrefs}
+              onChange={updateVisualPrefs}
+              hasGrouping={groupingField !== 'none'}
+              compact
+            />
+
+            {/* 5. Agile Triage Bypass Toggle */}
             <label className="flex items-start gap-2 p-2.5 rounded-md border bg-card cursor-pointer hover:bg-muted/30">
               <input
                 type="checkbox"
@@ -659,6 +714,7 @@ export function QuickReportModal({ open, onOpenChange }: QuickReportModalProps) 
         onOpenChange={setPreviewOpen}
         title={headerTitle}
         htmlContent={previewHtml}
+        metaBadges={formatLayoutMetaBadges(visualPrefs, groupingField !== 'none')}
         loading={previewLoading}
         exporting={Boolean(generatingFmt)}
         filenameBase={`relatorio_rapido_${days}d`}

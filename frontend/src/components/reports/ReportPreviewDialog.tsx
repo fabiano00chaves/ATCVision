@@ -8,6 +8,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
 import { Eye, FileSpreadsheet, FileText, Globe, Loader2, Printer } from 'lucide-react'
 import { downloadBlob } from '@/lib/utils'
 
@@ -16,6 +17,7 @@ interface ReportPreviewDialogProps {
   onOpenChange: (open: boolean) => void
   title: string
   htmlContent: string
+  metaBadges?: string[]
   loading?: boolean
   exporting?: boolean
   filenameBase?: string
@@ -33,6 +35,7 @@ export function ReportPreviewDialog({
   onOpenChange,
   title,
   htmlContent,
+  metaBadges,
   loading = false,
   exporting = false,
   filenameBase = 'relatorio_atc_vision',
@@ -62,12 +65,23 @@ export function ReportPreviewDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-6xl max-w-[95vw] h-[88vh] flex flex-col p-0 gap-0 overflow-hidden">
+      <DialogContent className="sm:max-w-6xl max-w-[95vw] h-[90dvh] sm:h-[88vh] flex flex-col p-0 gap-0 overflow-hidden">
         <DialogHeader className="px-4 py-3 border-b bg-card shrink-0 pr-10">
-          <DialogTitle className="text-sm font-semibold flex items-center gap-2 truncate">
-            <Eye className="size-4 text-primary shrink-0" />
-            <span className="truncate">{title || 'Pré-visualização do Relatório'}</span>
-          </DialogTitle>
+          <div className="flex flex-wrap items-center gap-2">
+            <DialogTitle className="text-sm font-semibold flex items-center gap-2 truncate">
+              <Eye className="size-4 text-primary shrink-0" />
+              <span className="truncate">{title || 'Pré-visualização do Relatório'}</span>
+            </DialogTitle>
+            {metaBadges && metaBadges.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1">
+                {metaBadges.map((b) => (
+                  <Badge key={b} variant="outline" className="text-[10px] font-mono py-0 h-5">
+                    {b}
+                  </Badge>
+                ))}
+              </div>
+            )}
+          </div>
           <DialogDescription className="text-[11px]">
             Visualização fiel da estrutura, agrupamentos, Nota/Ordem, descrição da notificação e confirmações.
           </DialogDescription>
@@ -94,7 +108,7 @@ export function ReportPreviewDialog({
           )}
         </div>
 
-        <DialogFooter className="px-4 py-2.5 border-t bg-card shrink-0 flex flex-wrap items-center justify-between gap-2 sm:justify-between">
+        <DialogFooter className="px-3 sm:px-4 py-2.5 border-t bg-card shrink-0 flex flex-row flex-wrap items-center justify-between gap-2 sm:justify-between">
           <Button variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
             Fechar
           </Button>

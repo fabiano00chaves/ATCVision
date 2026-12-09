@@ -46,8 +46,14 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn, copyToClipboard, downloadBlob } from '@/lib/utils'
-import { GROUPING_LABELS } from '@/lib/labels'
+import { GROUPING_LABELS, SCOPE_LABELS } from '@/lib/labels'
 import { ReportPreviewDialog } from '@/components/reports/ReportPreviewDialog'
+import {
+  DEFAULT_LAYOUT_PREFS,
+  formatLayoutMetaBadges,
+  ReportLayoutControls,
+  type ResolvedReportLayoutPrefs,
+} from '@/components/reports/ReportLayoutControls'
 
 export function Reports() {
   const [filters, setFilters] = useState<OccurrenceFilters>({})
@@ -63,6 +69,7 @@ export function Reports() {
   const [selectedFieldKeys, setSelectedFieldKeys] = useState<string[]>([])
   const [includeComments, setIncludeComments] = useState<boolean>(true)
   const [exportFormat, setExportFormat] = useState<ExportFormat>('pdf')
+  const [layoutPrefs, setLayoutPrefs] = useState<ResolvedReportLayoutPrefs>(DEFAULT_LAYOUT_PREFS)
 
   // Live match count preview
   const [matchingCount, setMatchingCount] = useState<number | null>(null)
@@ -148,6 +155,14 @@ export function Reports() {
     setGroupingField(normalizeGrouping(t.grouping_field))
     setIncludeComments(t.include_atc_comments)
     setExportFormat((t.export_format_default as ExportFormat) || 'pdf')
+    setLayoutPrefs({
+      orientation: t.orientation === 'portrait' ? 'portrait' : 'landscape',
+      page_break_per_group: Boolean(t.page_break_per_group),
+      layout_mode:
+        t.layout_mode === 'cards' || t.layout_mode === 'table' ? t.layout_mode : 'auto',
+      show_kpis: t.show_kpis !== false,
+      hide_empty_fields: Boolean(t.hide_empty_fields),
+    })
   }
 
   const toggleField = (key: string) => {
@@ -161,10 +176,16 @@ export function Reports() {
     selected_fields: selectedFieldKeys.length > 0 ? selectedFieldKeys : undefined,
     grouping_field: groupingField,
     header_title: headerTitle,
+    subtitle: `${SCOPE_LABELS[scope]} | Agrupamento: ${GROUPING_LABELS[groupingField]}`,
     include_atc_comments: includeComments,
     format: fmt,
     scope: scope,
     filters: filtersToReportJson({ ...filters, sort: sortKey }),
+    orientation: layoutPrefs.orientation,
+    page_break_per_group: groupingField !== 'none' && layoutPrefs.page_break_per_group,
+    layout_mode: layoutPrefs.layout_mode,
+    show_kpis: layoutPrefs.show_kpis,
+    hide_empty_fields: layoutPrefs.hide_empty_fields,
     ...(preview ? { preview: true } : {}),
   })
 
@@ -272,6 +293,7 @@ export function Reports() {
         include_atc_comments: includeComments,
         header_title: headerTitle,
         export_format_default: exportFormat,
+        ...layoutPrefs,
       })
       toast.success('Template salvo com sucesso!')
       setTemplates((prev) => [...prev, created])
@@ -297,6 +319,7 @@ export function Reports() {
         include_atc_comments: includeComments,
         header_title: headerTitle,
         export_format_default: exportFormat,
+        ...layoutPrefs,
       })
       setTemplates((prev) => prev.map((t) => (t.id === updated.id ? updated : t)))
       toast.success(`Template "${updated.name}" atualizado!`)
@@ -470,6 +493,15 @@ export function Reports() {
                 />
                 Incluir Parecer Técnico e Comentários ATC
               </label>
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="text-xs font-semibold block">Personalização Visual (PDF / HTML)</span>
+              <ReportLayoutControls
+                value={layoutPrefs}
+                onChange={setLayoutPrefs}
+                hasGrouping={groupingField !== 'none'}
+              />
             </div>
           </Card>
 
@@ -765,6 +797,7 @@ export function Reports() {
         onOpenChange={setHtmlPreviewOpen}
         title={headerTitle}
         htmlContent={htmlPreviewContent}
+        metaBadges={formatLayoutMetaBadges(layoutPrefs, groupingField !== 'none')}
         loading={previewLoading}
         exporting={generating}
         onDownloadPdf={() => handleGenerate('pdf')}

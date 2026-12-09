@@ -18,6 +18,7 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.pdfgen import canvas as rl_canvas
 from reportlab.platypus import (
     HRFlowable,
+    PageBreak,
     Paragraph,
     SimpleDocTemplate,
     Spacer,
@@ -694,6 +695,48 @@ def _compute_pdf_col_widths(fields: List[Dict[str, Any]], total_width: float) ->
     return widths
 
 
+def _format_group_subtotal(group_items: List[Occurrence]) -> str:
+    """Formats a compact KPI subtotal line for one report group."""
+    gk = compute_report_kpis(group_items)
+    total = gk["total"]
+    occ_lbl = f"{total} ocorrência" if total == 1 else f"{total} ocorrências"
+    if gk["pane_count"] > 0:
+        pane_lbl = f"{gk['pane_count']} pane(s) ({int(round(gk['pane_total_min']))} min)"
+    else:
+        pane_lbl = "0 panes"
+    hh_h = round(gk["hh_total_min"] / 60.0, 1)
+    parts = [occ_lbl, pane_lbl, f"{hh_h}h HH"]
+    if gk["jump_pendentes"] > 0:
+        parts.append(f"{gk['jump_pendentes']} jump(s) pend.")
+    return " | ".join(parts)
+
+
+def _bucket_grouped_occurrences(
+    ordered: List[Occurrence],
+    grouping_field: Optional[str],
+    area_label_map: Optional[Dict[str, str]] = None,
+) -> List[tuple[str, List[Occurrence]]]:
+    """Partitions already-ordered occurrences into consecutive (group_key, items) buckets."""
+    has_grouping = bool(grouping_field and grouping_field not in ("nenhum", "none"))
+    if not has_grouping:
+        return [("", ordered)]
+    buckets: List[tuple[str, List[Occurrence]]] = []
+    current_key: Optional[str] = None
+    current_items: List[Occurrence] = []
+    for occ in ordered:
+        g_key = get_grouping_key(occ, grouping_field, area_label_map=area_label_map)
+        if g_key != current_key:
+            if current_items:
+                buckets.append((current_key or "", current_items))
+            current_key = g_key
+            current_items = [occ]
+        else:
+            current_items.append(occ)
+    if current_items:
+        buckets.append((current_key or "", current_items))
+    return buckets
+
+
 def _build_pdf_card(
     idx: int,
     occ: Occurrence,
@@ -701,13 +744,16 @@ def _build_pdf_card(
     include_atc_comments: bool,
     available_width: float,
     styles: Dict[str, ParagraphStyle],
+    grid_cols: int = 3,
+    hide_empty_fields: bool = False,
 ) -> Table:
     """Renders an occurrence as a structured, readable dossier card without cramped columns."""
     field_keys = {f["key"] for f in fields}
+    ncols = 2 if grid_cols == 2 else 3
 
     # Header left: index, PF, Nota/Ordem
     pf = occ.posicao_funcional or "Sem Posição Funcional"
-    arv = occ.arvore_planta or arvore_from_fl(occ.posicao_funcional) or ""
+    arv = getattr(occ, "area_operacional", None) or occ.arvore_planta or arvore_from_fl(occ.posicao_funcional) or ""
     pf_badge = f"[{arv}] {pf}" if arv else pf
     num_parts = []
     if occ.numero_nota:
@@ -738,19 +784,25 @@ def _build_pdf_card(
 
     hdr_right = Paragraph(" &nbsp;|&nbsp; ".join(badges) if badges else html.escape(_winansi_safe(occ.especialidade or "")), styles["card_hdr_right"])
 
-    col_w = available_width / 3.0
-    rows: List[List[Any]] = [[hdr_left, "", hdr_right]]
-    t_styles: List[tuple] = [
-        ("SPAN", (0, 0), (1, 0)),
-        ("BACKGROUND", (0, 0), (2, 0), colors.HexColor("#f1f5f9")),
+    col_w = available_width / float(ncols)
+    if ncols == 2:
+        rows: List[List[Any]] = [[hdr_left, hdr_right]]
+        t_styles: List[tuple] = []
+    else:
+        rows = [[hdr_left, "", hdr_right]]
+        t_styles = [("SPAN", (0, 0), (1, 0))]
+
+    last_col = ncols - 1
+    t_styles.extend([
+        ("BACKGROUND", (0, 0), (last_col, 0), colors.HexColor("#f1f5f9")),
         ("BOX", (0, 0), (-1, -1), 0.75, colors.HexColor("#cbd5e1")),
-        ("LINEBELOW", (0, 0), (2, 0), 0.6, colors.HexColor("#cbd5e1")),
+        ("LINEBELOW", (0, 0), (last_col, 0), 0.6, colors.HexColor("#cbd5e1")),
         ("TOPPADDING", (0, 0), (-1, -1), 4),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
         ("LEFTPADDING", (0, 0), (-1, -1), 6),
         ("RIGHTPADDING", (0, 0), (-1, -1), 6),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
-    ]
+    ])
 
     # Row 1: Title + optional short PF description
     title_str = html.escape(_winansi_safe(occ.titulo or "(sem título)"))
@@ -759,12 +811,10 @@ def _build_pdf_card(
         title_html = f"<b>{title_str}</b><br/><font size='7.5' color='#475569'>{html.escape(_winansi_safe(pf_desc))}</font>"
     else:
         title_html = f"<b>{title_str}</b>"
-    rows.append([Paragraph(title_html, styles["card_title"]), "", ""])
-    t_styles.append(("SPAN", (0, 1), (2, 1)))
-    t_styles.append(("LINEBELOW", (0, 1), (2, 1), 0.4, colors.HexColor("#e2e8f0")))
+    rows.append([Paragraph(title_html, styles["card_title"])] + [""] * last_col)
+    t_styles.append(("SPAN", (0, 1), (last_col, 1)))
+    t_styles.append(("LINEBELOW", (0, 1), (last_col, 1), 0.4, colors.HexColor("#e2e8f0")))
 
-    # Partition selected fields into short metadata vs full-width narrative blocks
-    # (Skip nota_ordem / numero_nota / numero_ordem / titulo_resumo / posicao_funcional if already represented in card header unless no short desc)
     header_covered = {"nota_ordem", "numero_nota", "numero_ordem", "titulo_resumo", "posicao_funcional"}
     meta_cells: List[Paragraph] = []
     narrative_fields: List[Dict[str, Any]] = []
@@ -773,10 +823,15 @@ def _build_pdf_card(
         fk = f["key"]
         if fk in header_covered:
             continue
+        val = format_cell_value(occ, fk, include_comments=include_atc_comments)
+        is_empty_val = (val or "").strip() in ("-", "")
         if fk in _NARRATIVE_FIELD_KEYS or (fk == "jump" and occ.tem_jump_force and (occ.detalhe_jump_tarefas or "").strip()):
+            if hide_empty_fields and is_empty_val:
+                continue
             narrative_fields.append(f)
             continue
-        val = format_cell_value(occ, fk, include_comments=include_atc_comments)
+        if hide_empty_fields and is_empty_val:
+            continue
         esc_val = html.escape(_winansi_safe(val)).replace("\n", " | ")
         if fk == "pane" and occ.teve_pane:
             esc_val = f"<font color='#dc2626'><b>{esc_val}</b></font>"
@@ -786,37 +841,37 @@ def _build_pdf_card(
             Paragraph(f"<b>{html.escape(_winansi_safe(f['label']))}:</b> {esc_val}", styles["cell"])
         )
 
-    # Render metadata in 3-column grid rows
-    for start_i in range(0, len(meta_cells), 3):
-        chunk = meta_cells[start_i : start_i + 3]
-        while len(chunk) < 3:
+    for start_i in range(0, len(meta_cells), ncols):
+        chunk = meta_cells[start_i : start_i + ncols]
+        while len(chunk) < ncols:
             chunk.append(Paragraph("", styles["cell"]))
         r_idx = len(rows)
         rows.append(chunk)
-        t_styles.append(("BACKGROUND", (0, r_idx), (2, r_idx), colors.HexColor("#f8fafc")))
-        t_styles.append(("INNERGRID", (0, r_idx), (2, r_idx), 0.35, colors.HexColor("#e2e8f0")))
-        t_styles.append(("LINEBELOW", (0, r_idx), (2, r_idx), 0.35, colors.HexColor("#e2e8f0")))
+        t_styles.append(("BACKGROUND", (0, r_idx), (last_col, r_idx), colors.HexColor("#f8fafc")))
+        t_styles.append(("INNERGRID", (0, r_idx), (last_col, r_idx), 0.35, colors.HexColor("#e2e8f0")))
+        t_styles.append(("LINEBELOW", (0, r_idx), (last_col, r_idx), 0.35, colors.HexColor("#e2e8f0")))
 
-    # Render full-width narrative blocks
     for f in narrative_fields:
         fk = f["key"]
         val = format_cell_value(occ, fk, include_comments=include_atc_comments)
         if val == "-" and fk in ("comentarios_atc", "descricoes_longas") and not include_atc_comments:
             continue
+        if hide_empty_fields and (val or "").strip() in ("-", ""):
+            continue
         r_idx = len(rows)
         esc_val = html.escape(_winansi_safe(val)).replace("\n", "<br/>")
         lbl = html.escape(_winansi_safe(f["label"]))
-        rows.append([Paragraph(f"<b>{lbl}:</b><br/>{esc_val}", styles["cell"]), "", ""])
-        t_styles.append(("SPAN", (0, r_idx), (2, r_idx)))
+        rows.append([Paragraph(f"<b>{lbl}:</b><br/>{esc_val}", styles["cell"])] + [""] * last_col)
+        t_styles.append(("SPAN", (0, r_idx), (last_col, r_idx)))
         if fk == "jump" and occ.tem_jump_force:
-            t_styles.append(("BACKGROUND", (0, r_idx), (2, r_idx), colors.HexColor("#fffbeb")))
+            t_styles.append(("BACKGROUND", (0, r_idx), (last_col, r_idx), colors.HexColor("#fffbeb")))
         elif fk == "comentarios_atc" and val != "-":
-            t_styles.append(("BACKGROUND", (0, r_idx), (2, r_idx), colors.HexColor("#f8fafc")))
-        t_styles.append(("LINEBELOW", (0, r_idx), (2, r_idx), 0.35, colors.HexColor("#e2e8f0")))
+            t_styles.append(("BACKGROUND", (0, r_idx), (last_col, r_idx), colors.HexColor("#f8fafc")))
+        t_styles.append(("LINEBELOW", (0, r_idx), (last_col, r_idx), 0.35, colors.HexColor("#e2e8f0")))
 
     card = Table(
         rows,
-        colWidths=[col_w, col_w, col_w],
+        colWidths=[col_w] * ncols,
         splitByRow=1,
         splitInRow=1,
     )
@@ -834,11 +889,19 @@ def generate_pdf_report(
     sort_key: Optional[str] = None,
     area_order_map: Optional[Dict[str, int]] = None,
     area_label_map: Optional[Dict[str, str]] = None,
+    orientation: str = "landscape",
+    page_break_per_group: bool = False,
+    layout_mode: str = "auto",
+    show_kpis: bool = True,
+    hide_empty_fields: bool = False,
+    subtitle: Optional[str] = None,
 ) -> bytes:
     buffer = io.BytesIO()
+    is_portrait = (orientation or "landscape").strip().lower() == "portrait"
+    pagesize = A4 if is_portrait else landscape(A4)
     doc = SimpleDocTemplate(
         buffer,
-        pagesize=landscape(A4),
+        pagesize=pagesize,
         leftMargin=24,
         rightMargin=24,
         topMargin=22,
@@ -861,6 +924,14 @@ def generate_pdf_report(
         fontSize=8.5,
         leading=12,
         textColor=colors.HexColor("#475569"),
+    )
+    subtitle_style = ParagraphStyle(
+        "ReportSubtitle",
+        parent=base_styles["Normal"],
+        fontName="Helvetica-Bold",
+        fontSize=9.0,
+        leading=12,
+        textColor=colors.HexColor("#334155"),
     )
     kpi_style = ParagraphStyle(
         "ReportKpi",
@@ -921,6 +992,15 @@ def generate_pdf_report(
             leading=12,
             textColor=colors.HexColor("#ffffff"),
         ),
+        "group_kpi": ParagraphStyle(
+            "ReportGroupKpi",
+            parent=base_styles["Normal"],
+            fontName="Helvetica",
+            fontSize=8.0,
+            leading=11,
+            textColor=colors.HexColor("#cbd5e1"),
+            alignment=TA_RIGHT,
+        ),
     }
 
     story: List[Any] = []
@@ -930,6 +1010,9 @@ def generate_pdf_report(
     hh_hours = round(kpis["hh_total_min"] / 60.0, 1)
 
     story.append(Paragraph(html.escape(_winansi_safe(header_title)), title_style))
+    clean_subtitle = (subtitle or "").strip()
+    if clean_subtitle:
+        story.append(Paragraph(html.escape(_winansi_safe(clean_subtitle)), subtitle_style))
     story.append(
         Paragraph(
             html.escape(
@@ -943,30 +1026,31 @@ def generate_pdf_report(
     story.append(Spacer(1, 6))
 
     available_width = max(doc.width - 14, 400.0)
-    kpi_cells = [
-        Paragraph(f"<b>Total:</b> {kpis['total']}", kpi_style),
-        Paragraph(f"<b>Panes:</b> {kpis['pane_count']} ({int(round(kpis['pane_total_min']))} min)", kpi_style),
-        Paragraph(f"<b>MTTR:</b> {mttr_str}", kpi_style),
-        Paragraph(f"<b>Jumps:</b> {kpis['jump_count']} ({kpis['jump_pendentes']} pend.)", kpi_style),
-        Paragraph(f"<b>Relevantes:</b> {kpis['relevant_count']} | <b>Reunião:</b> {kpis['meeting_count']}", kpi_style),
-        Paragraph(f"<b>HH Total:</b> {kpis['hh_total_min']} min ({hh_hours}h)", kpi_style),
-    ]
-    kpi_table = Table([kpi_cells], colWidths=[available_width / len(kpi_cells)] * len(kpi_cells))
-    kpi_table.setStyle(
-        TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f8fafc")),
-                ("BOX", (0, 0), (-1, -1), 0.75, colors.HexColor("#cbd5e1")),
-                ("INNERGRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#e2e8f0")),
-                ("TOPPADDING", (0, 0), (-1, -1), 5),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-                ("LEFTPADDING", (0, 0), (-1, -1), 5),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-            ]
+    if show_kpis:
+        kpi_cells = [
+            Paragraph(f"<b>Total:</b> {kpis['total']}", kpi_style),
+            Paragraph(f"<b>Panes:</b> {kpis['pane_count']} ({int(round(kpis['pane_total_min']))} min)", kpi_style),
+            Paragraph(f"<b>MTTR:</b> {mttr_str}", kpi_style),
+            Paragraph(f"<b>Jumps:</b> {kpis['jump_count']} ({kpis['jump_pendentes']} pend.)", kpi_style),
+            Paragraph(f"<b>Relevantes:</b> {kpis['relevant_count']} | <b>Reunião:</b> {kpis['meeting_count']}", kpi_style),
+            Paragraph(f"<b>HH Total:</b> {kpis['hh_total_min']} min ({hh_hours}h)", kpi_style),
+        ]
+        kpi_table = Table([kpi_cells], colWidths=[available_width / len(kpi_cells)] * len(kpi_cells))
+        kpi_table.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f8fafc")),
+                    ("BOX", (0, 0), (-1, -1), 0.75, colors.HexColor("#cbd5e1")),
+                    ("INNERGRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#e2e8f0")),
+                    ("TOPPADDING", (0, 0), (-1, -1), 5),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 5),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+                ]
+            )
         )
-    )
-    story.append(kpi_table)
-    story.append(Spacer(1, 8))
+        story.append(kpi_table)
+        story.append(Spacer(1, 8))
     story.append(HRFlowable(width="100%", thickness=1.2, color=colors.HexColor("#cbd5e1"), spaceAfter=8))
 
     fields = _resolve_fields(selected_fields)
@@ -978,6 +1062,7 @@ def generate_pdf_report(
         area_label_map=area_label_map,
     )
     has_grouping = bool(grouping_field and grouping_field not in ("nenhum", "none"))
+    group_buckets = _bucket_grouped_occurrences(ordered, grouping_field, area_label_map=area_label_map)
 
     if not ordered:
         empty_tbl = Table(
@@ -998,7 +1083,38 @@ def generate_pdf_report(
         story.append(empty_tbl)
     else:
         has_narrative = any(f["key"] in _NARRATIVE_FIELD_KEYS for f in fields)
-        use_compact_table = len(fields) <= 5 and not has_narrative
+        mode_norm = (layout_mode or "auto").strip().lower()
+        if mode_norm == "table":
+            use_compact_table = True
+        elif mode_norm == "cards":
+            use_compact_table = False
+        else:
+            use_compact_table = len(fields) <= 5 and not has_narrative
+
+        def _make_group_banner(g_key: str, g_items: List[Occurrence]) -> Table:
+            subtotal = _format_group_subtotal(g_items)
+            banner = Table(
+                [
+                    [
+                        Paragraph(html.escape(_winansi_safe(f"Grupo: {g_key}")), card_styles["group"]),
+                        Paragraph(html.escape(_winansi_safe(subtotal)), card_styles["group_kpi"]),
+                    ]
+                ],
+                colWidths=[available_width * 0.55, available_width * 0.45],
+            )
+            banner.setStyle(
+                TableStyle(
+                    [
+                        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#1e293b")),
+                        ("TOPPADDING", (0, 0), (-1, -1), 5),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                        ("LEFTPADDING", (0, 0), (-1, -1), 8),
+                        ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+                        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                    ]
+                )
+            )
+            return banner
 
         if use_compact_table:
             col_count = len(fields)
@@ -1007,23 +1123,20 @@ def generate_pdf_report(
                 Paragraph(f"<b>{html.escape(_winansi_safe(f['label']))}</b>", card_styles["cell_bold"])
                 for f in fields
             ]
-            table_data: List[List[Any]] = [headers]
-            extra_styles: List[tuple] = []
-            current_group: Optional[str] = None
+            base_tbl_styles = [
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f1f5f9")),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("LEFTPADDING", (0, 0), (-1, -1), 5),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+                ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ]
             grp_banner_style = ParagraphStyle(
                 "TblGrp", parent=base_styles["Normal"], fontName="Helvetica-Bold", fontSize=8.5, leading=11, textColor=colors.HexColor("#1e293b")
             )
-            for occ in ordered:
-                if has_grouping:
-                    g_key = get_grouping_key(occ, grouping_field, area_label_map=area_label_map)
-                    if g_key != current_group:
-                        current_group = g_key
-                        grp_row_idx = len(table_data)
-                        grp_label = html.escape(_winansi_safe(f"Grupo: {current_group}"))
-                        table_data.append([Paragraph(f"<b>{grp_label}</b>", grp_banner_style)] + [""] * (col_count - 1))
-                        if col_count > 1:
-                            extra_styles.append(("SPAN", (0, grp_row_idx), (col_count - 1, grp_row_idx)))
-                        extra_styles.append(("BACKGROUND", (0, grp_row_idx), (-1, grp_row_idx), colors.HexColor("#e2e8f0")))
+
+            def _build_occ_row(occ: Occurrence) -> List[Paragraph]:
                 row = []
                 for f in fields:
                     val = _winansi_safe(format_cell_value(occ, f["key"], include_comments=include_atc_comments))
@@ -1035,49 +1148,61 @@ def generate_pdf_report(
                     else:
                         p_text = esc_val
                     row.append(Paragraph(p_text, card_styles["cell"]))
-                table_data.append(row)
+                return row
 
-            t = Table(table_data, colWidths=col_widths, repeatRows=1, splitByRow=1, splitInRow=1)
-            base_tbl_styles = [
-                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f1f5f9")),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-                ("TOPPADDING", (0, 0), (-1, -1), 5),
-                ("LEFTPADDING", (0, 0), (-1, -1), 5),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-                ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
-                ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ]
-            t.setStyle(TableStyle(base_tbl_styles + extra_styles))
-            story.append(t)
+            if has_grouping and page_break_per_group:
+                for g_idx, (g_key, g_items) in enumerate(group_buckets):
+                    if g_idx > 0:
+                        story.append(PageBreak())
+                    story.append(_make_group_banner(g_key, g_items))
+                    story.append(Spacer(1, 5))
+                    tbl_rows: List[List[Any]] = [list(headers)] + [_build_occ_row(occ) for occ in g_items]
+                    t = Table(tbl_rows, colWidths=col_widths, repeatRows=1, splitByRow=1, splitInRow=1)
+                    t.setStyle(TableStyle(base_tbl_styles))
+                    story.append(t)
+            else:
+                table_data: List[List[Any]] = [list(headers)]
+                extra_styles: List[tuple] = []
+                for g_key, g_items in group_buckets:
+                    if has_grouping:
+                        grp_row_idx = len(table_data)
+                        subtotal = _format_group_subtotal(g_items)
+                        grp_label = html.escape(_winansi_safe(f"Grupo: {g_key}  —  {subtotal}"))
+                        table_data.append([Paragraph(f"<b>{grp_label}</b>", grp_banner_style)] + [""] * (col_count - 1))
+                        if col_count > 1:
+                            extra_styles.append(("SPAN", (0, grp_row_idx), (col_count - 1, grp_row_idx)))
+                        extra_styles.append(("BACKGROUND", (0, grp_row_idx), (-1, grp_row_idx), colors.HexColor("#e2e8f0")))
+                    for occ in g_items:
+                        table_data.append(_build_occ_row(occ))
+
+                t = Table(table_data, colWidths=col_widths, repeatRows=1, splitByRow=1, splitInRow=1)
+                t.setStyle(TableStyle(base_tbl_styles + extra_styles))
+                story.append(t)
         else:
             # Structured Executive Dossier Cards: zero mid-tag wrapping, clear visual hierarchy
-            current_group = None
-            for idx, occ in enumerate(ordered, 1):
+            grid_cols = 2 if is_portrait else 3
+            running_idx = 0
+            for g_idx, (g_key, g_items) in enumerate(group_buckets):
                 if has_grouping:
-                    g_key = get_grouping_key(occ, grouping_field, area_label_map=area_label_map)
-                    if g_key != current_group:
-                        current_group = g_key
-                        grp_banner = Table(
-                            [[Paragraph(html.escape(_winansi_safe(f"Grupo: {current_group}")), card_styles["group"])]],
-                            colWidths=[available_width],
-                        )
-                        grp_banner.setStyle(
-                            TableStyle(
-                                [
-                                    ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#1e293b")),
-                                    ("TOPPADDING", (0, 0), (-1, -1), 5),
-                                    ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-                                    ("LEFTPADDING", (0, 0), (-1, -1), 8),
-                                    ("RIGHTPADDING", (0, 0), (-1, -1), 8),
-                                ]
-                            )
-                        )
-                        story.append(grp_banner)
-                        story.append(Spacer(1, 5))
+                    if page_break_per_group and g_idx > 0:
+                        story.append(PageBreak())
+                    story.append(_make_group_banner(g_key, g_items))
+                    story.append(Spacer(1, 5))
 
-                card = _build_pdf_card(idx, occ, fields, include_atc_comments, available_width, card_styles)
-                story.append(card)
-                story.append(Spacer(1, 7))
+                for occ in g_items:
+                    running_idx += 1
+                    card = _build_pdf_card(
+                        running_idx,
+                        occ,
+                        fields,
+                        include_atc_comments,
+                        available_width,
+                        card_styles,
+                        grid_cols=grid_cols,
+                        hide_empty_fields=hide_empty_fields,
+                    )
+                    story.append(card)
+                    story.append(Spacer(1, 7))
 
     footer_left = f"{header_title} | Gerado em {now_str}"
     doc.build(
@@ -1109,10 +1234,16 @@ def generate_excel_report(
     sort_key: Optional[str] = None,
     area_order_map: Optional[Dict[str, int]] = None,
     area_label_map: Optional[Dict[str, str]] = None,
+    orientation: str = "landscape",
+    show_kpis: bool = True,
+    subtitle: Optional[str] = None,
 ) -> bytes:
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "Ocorrências"
+    ws.page_setup.orientation = (
+        ws.ORIENTATION_PORTRAIT if (orientation or "landscape").strip().lower() == "portrait" else ws.ORIENTATION_LANDSCAPE
+    )
 
     fields = _resolve_fields(selected_fields)
     now_str = plant_now_naive(tz_name).strftime("%d/%m/%Y %H:%M")
@@ -1121,20 +1252,25 @@ def generate_excel_report(
 
     # Row 1: Title banner
     ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(fields))
-    title_text = sanitize_excel_cell(f"{header_title} (Gerado: {now_str})")
+    clean_subtitle = (subtitle or "").strip()
+    raw_title = f"{header_title} — {clean_subtitle} (Gerado: {now_str})" if clean_subtitle else f"{header_title} (Gerado: {now_str})"
+    title_text = sanitize_excel_cell(raw_title)
     title_cell = ws.cell(row=1, column=1, value=title_text)
     title_cell.font = Font(name="Calibri", size=14, bold=True, color="FFFFFF")
     title_cell.fill = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
     title_cell.alignment = Alignment(horizontal="center", vertical="center")
     ws.row_dimensions[1].height = 30
 
-    # Row 2: Executive KPI summary banner
+    # Row 2: Executive KPI summary banner (or compact scope summary when show_kpis=False)
     ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=len(fields))
-    kpi_text = sanitize_excel_cell(
-        f"Total: {kpis['total']} | Panes: {kpis['pane_count']} ({int(round(kpis['pane_total_min']))} min) | "
-        f"MTTR: {mttr_str} | Jumps: {kpis['jump_count']} ({kpis['jump_pendentes']} pendentes) | "
-        f"Relevantes: {kpis['relevant_count']} | Reunião: {kpis['meeting_count']} | HH Total: {kpis['hh_total_min']} min"
-    )
+    if show_kpis:
+        kpi_text = sanitize_excel_cell(
+            f"Total: {kpis['total']} | Panes: {kpis['pane_count']} ({int(round(kpis['pane_total_min']))} min) | "
+            f"MTTR: {mttr_str} | Jumps: {kpis['jump_count']} ({kpis['jump_pendentes']} pendentes) | "
+            f"Relevantes: {kpis['relevant_count']} | Reunião: {kpis['meeting_count']} | HH Total: {kpis['hh_total_min']} min"
+        )
+    else:
+        kpi_text = sanitize_excel_cell(f"Total de Ocorrências: {kpis['total']} | Emitido em {now_str}")
     kpi_cell = ws.cell(row=2, column=1, value=kpi_text)
     kpi_cell.font = Font(name="Calibri", size=10, bold=True, color="0F172A")
     kpi_cell.fill = PatternFill(start_color="E2E8F0", end_color="E2E8F0", fill_type="solid")
@@ -1454,6 +1590,12 @@ def generate_html_report(
     sort_key: Optional[str] = None,
     area_order_map: Optional[Dict[str, int]] = None,
     area_label_map: Optional[Dict[str, str]] = None,
+    orientation: str = "landscape",
+    page_break_per_group: bool = False,
+    layout_mode: str = "auto",
+    show_kpis: bool = True,
+    hide_empty_fields: bool = False,
+    subtitle: Optional[str] = None,
 ) -> str:
     fields = _resolve_fields(selected_fields)
     now_str = plant_now_naive(tz_name).strftime("%d/%m/%Y %H:%M")
@@ -1468,70 +1610,139 @@ def generate_html_report(
         area_label_map=area_label_map,
     )
     has_grouping = bool(grouping_field and grouping_field not in ("nenhum", "none"))
+    group_buckets = _bucket_grouped_occurrences(ordered, grouping_field, area_label_map=area_label_map)
+
+    is_portrait = (orientation or "landscape").strip().lower() == "portrait"
+    page_orientation = "portrait" if is_portrait else "landscape"
+    container_max_width = "900px" if is_portrait else "1280px"
+    grid_columns_css = "repeat(2, minmax(0, 1fr))" if is_portrait else "repeat(auto-fit, minmax(220px, 1fr))"
+
+    has_narrative = any(f["key"] in _NARRATIVE_FIELD_KEYS for f in fields)
+    mode_norm = (layout_mode or "auto").strip().lower()
+    if mode_norm == "table":
+        use_compact_table = True
+    elif mode_norm == "cards":
+        use_compact_table = False
+    else:
+        use_compact_table = len(fields) <= 5 and not has_narrative
 
     header_covered = {"nota_ordem", "numero_nota", "numero_ordem", "titulo_resumo", "posicao_funcional"}
-    cards_html: List[str] = []
-    current_group: Optional[str] = None
+    body_blocks: List[str] = []
 
-    for idx, occ in enumerate(ordered, 1):
-        if has_grouping:
-            g_key = get_grouping_key(occ, grouping_field, area_label_map=area_label_map)
-            if g_key != current_group:
-                current_group = g_key
-                cards_html.append(f'<div class="group-banner">Grupo: {html.escape(current_group)}</div>')
+    if not ordered:
+        body_blocks.append('<div class="empty">Nenhuma ocorrência encontrada para os filtros selecionados.</div>')
+    elif use_compact_table:
+        th_html = "".join(f"<th>{html.escape(f['label'])}</th>" for f in fields)
 
-        pf = occ.posicao_funcional or "Sem Posição Funcional"
-        arv = getattr(occ, "area_operacional", None) or occ.arvore_planta or arvore_from_fl(occ.posicao_funcional) or ""
-        pf_label = f"[{arv}] {pf}" if arv else pf
-        nota_s = occ.numero_nota or "-"
-        ordem_s = occ.numero_ordem or "-"
+        def _render_tr(occ: Occurrence) -> str:
+            tds: List[str] = []
+            for f in fields:
+                val = format_cell_value(occ, f["key"], include_comments=include_atc_comments)
+                esc_val = html.escape(val).replace("\n", "<br/>")
+                cls = ""
+                if f["key"] == "pane" and occ.teve_pane:
+                    cls = ' class="td-pane"'
+                elif f["key"] == "jump" and occ.tem_jump_force:
+                    cls = ' class="td-jump"'
+                tds.append(f"<td{cls}>{esc_val}</td>")
+            return f"<tr>{''.join(tds)}</tr>"
 
-        badges: List[str] = []
-        if occ.teve_pane:
-            badges.append(f'<span class="badge badge-pane">PANE ({int(round(_effective_pane_minutes(occ)))} min)</span>')
-        if occ.tem_jump_force:
-            jst = occ.jump_status or "PENDENTE"
-            badges.append(f'<span class="badge badge-jump">JUMP [{html.escape(jst)}]</span>')
-        if getattr(occ, "flag_destaque_reuniao", False):
-            badges.append('<span class="badge badge-meeting">REUNIÃO</span>')
-        if occ.flag_relevante:
-            badges.append('<span class="badge badge-relevant">RELEVANTE</span>')
-        if occ.flag_analisar:
-            badges.append('<span class="badge badge-analyze">ANALISAR</span>')
-
-        pf_desc = (occ.descricao_curta_objeto or occ.descricao_posicao_funcional or "").strip()
-        pf_desc_html = f'<div class="card-sub">{html.escape(pf_desc)}</div>' if pf_desc else ""
-
-        meta_items: List[str] = []
-        narrative_items: List[str] = []
-
-        for f in fields:
-            fk = f["key"]
-            if fk in header_covered:
-                continue
-            val = format_cell_value(occ, fk, include_comments=include_atc_comments)
-            if fk in _NARRATIVE_FIELD_KEYS or (fk == "jump" and occ.tem_jump_force and (occ.detalhe_jump_tarefas or "").strip()):
-                if val == "-" and fk in ("comentarios_atc", "descricoes_longas") and not include_atc_comments:
-                    continue
-                extra_cls = " narrative-jump" if (fk == "jump" and occ.tem_jump_force) else ""
-                narrative_items.append(
-                    f'<div class="narrative{extra_cls}"><div class="narrative-lbl">{html.escape(f["label"])}</div>'
-                    f'<div class="narrative-body">{html.escape(val)}</div></div>'
+        if has_grouping and page_break_per_group:
+            for g_idx, (g_key, g_items) in enumerate(group_buckets):
+                brk_cls = " group-page-break" if g_idx > 0 else ""
+                subtotal = _format_group_subtotal(g_items)
+                body_blocks.append(
+                    f'<div class="group-banner{brk_cls}"><span>Grupo: {html.escape(g_key)}</span>'
+                    f'<span class="group-kpi">{html.escape(subtotal)}</span></div>'
                 )
-            else:
-                meta_items.append(
-                    f'<div class="meta-cell"><span class="meta-lbl">{html.escape(f["label"])}:</span> '
-                    f'<span class="meta-val">{html.escape(val).replace(chr(10), " | ")}</span></div>'
+                trs = "\n".join(_render_tr(occ) for occ in g_items)
+                body_blocks.append(
+                    f'<table class="data-table"><thead><tr>{th_html}</tr></thead><tbody>{trs}</tbody></table>'
+                )
+        else:
+            all_trs: List[str] = []
+            for g_key, g_items in group_buckets:
+                if has_grouping:
+                    subtotal = _format_group_subtotal(g_items)
+                    all_trs.append(
+                        f'<tr class="grp-row"><td colspan="{len(fields)}">Grupo: {html.escape(g_key)} '
+                        f'<span class="grp-row-kpi">&mdash; {html.escape(subtotal)}</span></td></tr>'
+                    )
+                for occ in g_items:
+                    all_trs.append(_render_tr(occ))
+            body_blocks.append(
+                f'<table class="data-table"><thead><tr>{th_html}</tr></thead><tbody>{"".join(all_trs)}</tbody></table>'
+            )
+    else:
+        running_idx = 0
+        for g_idx, (g_key, g_items) in enumerate(group_buckets):
+            if has_grouping:
+                brk_cls = " group-page-break" if (page_break_per_group and g_idx > 0) else ""
+                subtotal = _format_group_subtotal(g_items)
+                body_blocks.append(
+                    f'<div class="group-banner{brk_cls}"><span>Grupo: {html.escape(g_key)}</span>'
+                    f'<span class="group-kpi">{html.escape(subtotal)}</span></div>'
                 )
 
-        meta_grid_html = f'<div class="meta-grid">{"".join(meta_items)}</div>' if meta_items else ""
-        narratives_html = "".join(narrative_items)
+            for occ in g_items:
+                running_idx += 1
+                pf = occ.posicao_funcional or "Sem Posição Funcional"
+                arv = getattr(occ, "area_operacional", None) or occ.arvore_planta or arvore_from_fl(occ.posicao_funcional) or ""
+                pf_label = f"[{arv}] {pf}" if arv else pf
+                nota_s = occ.numero_nota or "-"
+                ordem_s = occ.numero_ordem or "-"
 
-        cards_html.append(
-            f"""<article class="occ-card">
+                badges: List[str] = []
+                if occ.teve_pane:
+                    badges.append(f'<span class="badge badge-pane">PANE ({int(round(_effective_pane_minutes(occ)))} min)</span>')
+                if occ.tem_jump_force:
+                    jst = occ.jump_status or "PENDENTE"
+                    badges.append(f'<span class="badge badge-jump">JUMP [{html.escape(jst)}]</span>')
+                if getattr(occ, "flag_destaque_reuniao", False):
+                    badges.append('<span class="badge badge-meeting">REUNIÃO</span>')
+                if occ.flag_relevante:
+                    badges.append('<span class="badge badge-relevant">RELEVANTE</span>')
+                if occ.flag_analisar:
+                    badges.append('<span class="badge badge-analyze">ANALISAR</span>')
+
+                pf_desc = (occ.descricao_curta_objeto or occ.descricao_posicao_funcional or "").strip()
+                pf_desc_html = f'<div class="card-sub">{html.escape(pf_desc)}</div>' if pf_desc else ""
+
+                meta_items: List[str] = []
+                narrative_items: List[str] = []
+
+                for f in fields:
+                    fk = f["key"]
+                    if fk in header_covered:
+                        continue
+                    val = format_cell_value(occ, fk, include_comments=include_atc_comments)
+                    is_empty_val = (val or "").strip() in ("-", "")
+                    if fk in _NARRATIVE_FIELD_KEYS or (fk == "jump" and occ.tem_jump_force and (occ.detalhe_jump_tarefas or "").strip()):
+                        if val == "-" and fk in ("comentarios_atc", "descricoes_longas") and not include_atc_comments:
+                            continue
+                        if hide_empty_fields and is_empty_val:
+                            continue
+                        extra_cls = " narrative-jump" if (fk == "jump" and occ.tem_jump_force) else ""
+                        narrative_items.append(
+                            f'<div class="narrative{extra_cls}"><div class="narrative-lbl">{html.escape(f["label"])}</div>'
+                            f'<div class="narrative-body">{html.escape(val)}</div></div>'
+                        )
+                    else:
+                        if hide_empty_fields and is_empty_val:
+                            continue
+                        meta_items.append(
+                            f'<div class="meta-cell"><span class="meta-lbl">{html.escape(f["label"])}:</span> '
+                            f'<span class="meta-val">{html.escape(val).replace(chr(10), " | ")}</span></div>'
+                        )
+
+                meta_grid_html = f'<div class="meta-grid">{"".join(meta_items)}</div>' if meta_items else ""
+                narratives_html = "".join(narrative_items)
+
+                body_blocks.append(
+                    f"""<article class="occ-card">
   <div class="occ-hdr">
     <div class="occ-hdr-left">
-      <span class="occ-idx">#{idx}</span>
+      <span class="occ-idx">#{running_idx}</span>
       <span class="occ-pf">{html.escape(pf_label)}</span>
       <span class="occ-nums">Nota: <b>{html.escape(nota_s)}</b> &middot; Ordem: <b>{html.escape(ordem_s)}</b></span>
     </div>
@@ -1541,10 +1752,22 @@ def generate_html_report(
   {meta_grid_html}
   {narratives_html}
 </article>"""
-        )
+                )
 
-    body_content = "\n".join(cards_html) if cards_html else (
-        '<div class="empty">Nenhuma ocorrência encontrada para os filtros selecionados.</div>'
+    body_content = "\n".join(body_blocks)
+    clean_subtitle = (subtitle or "").strip()
+    subtitle_html = f'<div class="subtitle">{html.escape(clean_subtitle)}</div>' if clean_subtitle else ""
+    kpis_html = (
+        f"""<div class="kpis">
+      <div class="kpi"><b>Total</b><span>{kpis['total']}</span></div>
+      <div class="kpi"><b>Panes</b><span>{kpis['pane_count']} ({int(round(kpis['pane_total_min']))} min)</span></div>
+      <div class="kpi"><b>MTTR</b><span>{mttr_str}</span></div>
+      <div class="kpi"><b>Jumps</b><span>{kpis['jump_count']} ({kpis['jump_pendentes']} pend.)</span></div>
+      <div class="kpi"><b>Foco ATC</b><span>{kpis['relevant_count']} rel. / {kpis['meeting_count']} pauta</span></div>
+      <div class="kpi"><b>HH Total</b><span>{kpis['hh_total_min']} min ({hh_hours}h)</span></div>
+    </div>"""
+        if show_kpis
+        else ""
     )
 
     return f"""<!DOCTYPE html>
@@ -1554,17 +1777,29 @@ def generate_html_report(
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{html.escape(header_title)}</title>
 <style>
-  @page {{ size: A4; margin: 12mm; }}
+  @page {{ size: A4 {page_orientation}; margin: 12mm; }}
   * {{ box-sizing: border-box; }}
-  body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 24px auto; max-width: 1120px; padding: 0 16px; background: #f8fafc; }}
+  body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 24px auto; max-width: {container_max_width}; padding: 0 16px; background: #f8fafc; }}
+  .container {{ max-width: {container_max_width}; margin: 0 auto; }}
   .report-hdr {{ background: #fff; border: 1px solid #cbd5e1; border-radius: 10px; padding: 18px 20px; margin-bottom: 16px; }}
   h1 {{ font-size: 20px; margin: 0 0 4px 0; color: #0f172a; }}
+  .subtitle {{ font-size: 13px; font-weight: 600; color: #334155; margin-bottom: 4px; }}
   .meta {{ font-size: 12px; color: #64748b; margin-bottom: 14px; }}
   .kpis {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }}
   .kpi {{ background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 12px; font-size: 12px; }}
   .kpi b {{ display: block; font-size: 11px; color: #64748b; text-transform: uppercase; margin-bottom: 2px; }}
   .kpi span {{ font-size: 14px; font-weight: 700; color: #0f172a; }}
-  .group-banner {{ background: #1e293b; color: #fff; font-weight: 700; font-size: 13px; padding: 7px 12px; border-radius: 6px; margin: 16px 0 8px 0; page-break-after: avoid; }}
+  .group-banner {{ background: #1e293b; color: #fff; font-weight: 700; font-size: 13px; padding: 7px 12px; border-radius: 6px; margin: 16px 0 8px 0; page-break-after: avoid; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }}
+  .group-kpi {{ font-size: 11px; font-weight: 500; color: #cbd5e1; }}
+  .group-page-break {{ margin-top: 28px; border-top: 2px dashed #94a3b8; }}
+  .data-table {{ width: 100%; border-collapse: collapse; background: #fff; font-size: 12px; margin-bottom: 14px; border: 1px solid #cbd5e1; }}
+  .data-table thead {{ display: table-header-group; background: #f1f5f9; }}
+  .data-table th {{ text-align: left; padding: 8px 10px; border: 1px solid #cbd5e1; font-size: 11px; color: #0f172a; font-weight: 700; }}
+  .data-table td {{ padding: 7px 10px; border: 1px solid #cbd5e1; vertical-align: top; color: #1e293b; }}
+  .data-table tr.grp-row td {{ background: #e2e8f0; font-weight: 700; color: #0f172a; }}
+  .grp-row-kpi {{ font-weight: 500; font-size: 11px; color: #475569; }}
+  .td-pane {{ color: #b91c1c; font-weight: 700; background: #fef2f2; }}
+  .td-jump {{ color: #b45309; font-weight: 700; background: #fffbeb; }}
   .occ-card {{ background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; margin-bottom: 12px; overflow: hidden; box-shadow: 0 1px 2px rgba(15,23,42,0.04); }}
   .occ-hdr {{ background: #f1f5f9; border-bottom: 1px solid #cbd5e1; padding: 8px 12px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; page-break-after: avoid; }}
   .occ-hdr-left {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }}
@@ -1580,7 +1815,7 @@ def generate_html_report(
   .badge-analyze {{ background: #ede9fe; color: #6d28d9; border: 1px solid #ddd6fe; }}
   .occ-title {{ padding: 10px 12px; font-size: 14px; font-weight: 700; color: #0f172a; border-bottom: 1px solid #e2e8f0; page-break-after: avoid; }}
   .card-sub {{ font-size: 12px; font-weight: 400; color: #475569; margin-top: 2px; }}
-  .meta-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 6px 12px; padding: 8px 12px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; font-size: 12px; break-inside: avoid; }}
+  .meta-grid {{ display: grid; grid-template-columns: {grid_columns_css}; gap: 6px 12px; padding: 8px 12px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; font-size: 12px; break-inside: avoid; }}
   .meta-lbl {{ font-weight: 600; color: #475569; }}
   .meta-val {{ color: #0f172a; }}
   .narrative {{ padding: 9px 12px; border-bottom: 1px solid #e2e8f0; font-size: 12px; }}
@@ -1591,27 +1826,25 @@ def generate_html_report(
   .empty {{ background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; text-align: center; color: #64748b; padding: 28px; }}
   @media print {{
     body {{ background: #fff; margin: 0; max-width: none; padding: 0; }}
+    .container {{ max-width: none; }}
     .report-hdr, .occ-card {{ box-shadow: none; }}
     .occ-hdr, .occ-title, .meta-grid {{ break-inside: avoid; }}
+    .group-page-break {{ page-break-before: always; break-before: page; margin-top: 0; border-top: none; }}
   }}
 </style>
 </head>
 <body>
+<div class="container">
   <header class="report-hdr">
     <h1>{html.escape(header_title)}</h1>
+    {subtitle_html}
     <div class="meta">Gerado em: {now_str} &middot; Total de Ocorrências: {kpis['total']} &middot; Domínio: vision.fk.adm.br</div>
-    <div class="kpis">
-      <div class="kpi"><b>Total</b><span>{kpis['total']}</span></div>
-      <div class="kpi"><b>Panes</b><span>{kpis['pane_count']} ({int(round(kpis['pane_total_min']))} min)</span></div>
-      <div class="kpi"><b>MTTR</b><span>{mttr_str}</span></div>
-      <div class="kpi"><b>Jumps</b><span>{kpis['jump_count']} ({kpis['jump_pendentes']} pend.)</span></div>
-      <div class="kpi"><b>Foco ATC</b><span>{kpis['relevant_count']} rel. / {kpis['meeting_count']} pauta</span></div>
-      <div class="kpi"><b>HH Total</b><span>{kpis['hh_total_min']} min ({hh_hours}h)</span></div>
-    </div>
+    {kpis_html}
   </header>
   <main>
     {body_content}
   </main>
+</div>
 </body>
 </html>"""
 

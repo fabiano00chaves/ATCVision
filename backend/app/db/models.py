@@ -236,6 +236,11 @@ class ReportTemplate(Base):
     include_atc_comments: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     header_title: Mapped[str] = mapped_column(String(255), default="ATC Vision — Relatório de Confiabilidade", nullable=False)
     export_format_default: Mapped[str] = mapped_column(String(32), default="pdf", nullable=False)
+    orientation: Mapped[str] = mapped_column(String(16), default="landscape", nullable=False)
+    page_break_per_group: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    layout_mode: Mapped[str] = mapped_column(String(16), default="auto", nullable=False)
+    show_kpis: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    hide_empty_fields: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
 
 class ApiToken(Base):

@@ -633,7 +633,7 @@ export function OperationalUnitsManager() {
                         </Button>
                       </div>
 
-                      <div className="border rounded-lg p-2.5 h-[360px] bg-background">
+                      <div className="border rounded-lg p-2.5 min-h-[280px] h-[360px] max-h-[55vh] bg-background overflow-hidden">
                         <FunctionalLocationTreeView
                           selectionMode="multiple"
                           selectedCodes={treeSelectedCodes}
@@ -784,7 +784,7 @@ export function OperationalUnitsManager() {
 
       {/* Create / Edit Operational Unit Modal */}
       <Dialog open={unitModalOpen} onOpenChange={setUnitModalOpen}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="sm:max-w-md max-w-[95vw] max-h-[90vh] overflow-y-auto">
           <form onSubmit={handleSaveUnit} className="space-y-3">
             <DialogHeader>
               <DialogTitle className="text-sm font-semibold">

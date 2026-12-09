@@ -262,7 +262,7 @@ export function Dashboards() {
 
           {/* Área Operacional / Árvore de Planta Breakdown */}
           <Card className="shadow-2xs">
-            <CardHeader className="p-4 pb-2 flex flex-row items-center justify-between gap-2 space-y-0">
+            <CardHeader className="p-4 pb-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 space-y-0">
               <CardTitle className="text-xs font-semibold flex items-center gap-1.5">
                 <Layers className="size-3.5 text-primary" />
                 {chartGroupMode === 'area_operacional' && kpis?.by_area_operacional?.length
@@ -358,7 +358,7 @@ export function Dashboards() {
           </Card>
 
           <Card className="shadow-2xs">
-            <CardHeader className="p-4 pb-2 flex flex-row items-center justify-between gap-2 space-y-0">
+            <CardHeader className="p-4 pb-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 space-y-0">
               <CardTitle className="text-xs font-semibold flex items-center gap-1.5">
                 <Clock className="size-3.5 text-sky-500" />
                 {mttrGroupMode === 'area_operacional' && kpis?.mttr_by_area_operacional?.length

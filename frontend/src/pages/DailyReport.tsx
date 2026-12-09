@@ -353,23 +353,23 @@ export function DailyReport() {
     ]
   }, [reportFieldKeys])
 
-  const buildDailyHeaderTitle = (scopeOverride: 'all' | 'meeting') => {
-    const prefix = scopeOverride === 'meeting' ? 'Pauta Reunião Diária ATC' : 'Relatório Diário ATC'
-    let contextLabel = 'ATC Vision'
+  const buildDailyContextLabel = () => {
     if (selectedDocIds.length > 0) {
       const names = recentDocs
         .filter((d) => selectedDocIds.includes(d.id))
         .map((d) => d.filename)
-      contextLabel =
-        names.length === 1
-          ? names[0]
-          : names.length > 1
-            ? `${names.length} PDFs (${names[0]}, ...)`
-            : `${selectedDocIds.length} PDF(s)`
-    } else if (windowInfo?.label) {
-      contextLabel = windowInfo.label
+      return names.length === 1
+        ? names[0]
+        : names.length > 1
+          ? `${names.length} PDFs (${names[0]}, ...)`
+          : `${selectedDocIds.length} PDF(s)`
     }
-    return `${prefix} — ${contextLabel}`
+    return windowInfo?.label || 'ATC Vision'
+  }
+
+  const buildDailyHeaderTitle = (scopeOverride: 'all' | 'meeting') => {
+    const prefix = scopeOverride === 'meeting' ? 'Pauta Reunião Diária ATC' : 'Relatório Diário ATC'
+    return `${prefix} — ${buildDailyContextLabel()}`
   }
 
   const handlePreviewDaily = async (scopeOverride: 'all' | 'meeting' = 'all') => {
@@ -382,11 +382,17 @@ export function DailyReport() {
     try {
       const res = await reportsApi.generate({
         header_title: headerTitle,
+        subtitle: windowInfo?.label || buildDailyContextLabel(),
         selected_fields: dailyExportFields,
         format: 'html',
         scope: scopeOverride,
         filters: filtersToReportJson(computedFilters),
         include_atc_comments: true,
+        orientation: 'landscape',
+        layout_mode: 'auto',
+        show_kpis: true,
+        page_break_per_group: false,
+        hide_empty_fields: false,
         preview: true,
       })
       if (res.kind === 'blob') {
@@ -412,11 +418,17 @@ export function DailyReport() {
 
       const res = await reportsApi.generate({
         header_title: headerTitle,
+        subtitle: windowInfo?.label || buildDailyContextLabel(),
         selected_fields: dailyExportFields,
         format: fmt,
         scope: scopeOverride,
         filters: filtersToReportJson(computedFilters),
         include_atc_comments: true,
+        orientation: 'landscape',
+        layout_mode: 'auto',
+        show_kpis: true,
+        page_break_per_group: false,
+        hide_empty_fields: false,
       })
 
       if (res.kind === 'json') {
@@ -917,14 +929,14 @@ export function DailyReport() {
                 </div>
 
                 {/* Reference Date Picker & Date Mode Reconciliation & Active Window Badge */}
-                <div className="flex items-center gap-1.5 shrink-0 ml-auto flex-wrap">
+                <div className="flex items-center gap-1.5 ml-auto flex-wrap max-w-full min-w-0">
                   {mode !== 'all' && selectedDocIds.length === 0 && (
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5 max-w-full min-w-0">
                       <select
                         value={dateMode}
                         onChange={(e) => handleDateModeChange(e.target.value as DateMode)}
                         title="Critério de Data da Rotina: concilia abertura e confirmações"
-                        className="h-7 rounded-md border bg-background px-1.5 text-[11px] font-semibold text-foreground focus:ring-1 focus:ring-primary cursor-pointer"
+                        className="h-7 max-w-full rounded-md border bg-background px-1.5 text-[11px] font-semibold text-foreground focus:ring-1 focus:ring-primary cursor-pointer"
                       >
                         <option value="atividade">Data: Abertura + Confirmação</option>
                         <option value="abertura">Data: Somente Abertura</option>
@@ -947,7 +959,7 @@ export function DailyReport() {
                     <Badge
                       variant="outline"
                       title={isDocFiltered ? `Filtrando ${selectedDocIds.length} PDF(s)` : windowInfo?.label}
-                      className="text-[10px] font-mono font-medium whitespace-nowrap hidden sm:inline-flex"
+                      className="text-[10px] font-mono font-medium max-w-[210px] xl:max-w-none truncate hidden sm:inline-flex"
                     >
                       {isDocFiltered ? `Filtrando ${selectedDocIds.length} PDF(s)` : windowInfo?.label}
                     </Badge>
@@ -1018,7 +1030,7 @@ export function DailyReport() {
 
               {/* Row 2: Search Input + Foco Rápido ListBox + KPI Snapshot (Fits on a Single Row!) */}
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-border/40">
-                <div className="flex items-center gap-2 flex-1 min-w-[240px] max-w-lg">
+                <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 flex-1 min-w-0 sm:min-w-[240px] max-w-lg">
                   {/* Keyword Search */}
                   <div className="relative flex-1">
                     <Search className="absolute left-2.5 top-2 size-3.5 text-muted-foreground" />
@@ -1206,6 +1218,7 @@ export function DailyReport() {
         onOpenChange={setPreviewOpen}
         title={previewTitle}
         htmlContent={previewHtml}
+        metaBadges={['Paisagem A4']}
         loading={previewLoading}
         exporting={exporting}
         filenameBase={previewScope === 'meeting' ? 'pauta_reuniao_atc' : 'relatorio_diario_atc'}

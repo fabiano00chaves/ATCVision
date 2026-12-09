@@ -57,7 +57,7 @@ export function AppHeader() {
 
   return (
     <>
-      <header className="h-12 border-b bg-card px-4 flex items-center justify-between z-30 shrink-0">
+      <header className="h-12 border-b bg-card px-2 sm:px-4 flex items-center justify-between gap-2 z-30 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <Button
             variant="ghost"
@@ -81,14 +81,14 @@ export function AppHeader() {
                   <span className="text-[9px] text-muted-foreground"> · {__BUILD_COMMIT__}</span>
                 </span>
               </span>
-              <span className="text-[9px] text-muted-foreground leading-none truncate">
+              <span className="text-[9px] text-muted-foreground leading-none truncate hidden sm:block">
                 Confiabilidade & Auditoria SAP PM
               </span>
             </div>
           </Link>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <Button
             variant="outline"
             size="sm"

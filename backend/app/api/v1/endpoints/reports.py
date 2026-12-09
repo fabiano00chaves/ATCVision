@@ -65,6 +65,11 @@ async def create_report_template(
         include_atc_comments=payload.include_atc_comments,
         header_title=payload.header_title.strip(),
         export_format_default=payload.export_format_default,
+        orientation=payload.orientation,
+        page_break_per_group=payload.page_break_per_group,
+        layout_mode=payload.layout_mode,
+        show_kpis=payload.show_kpis,
+        hide_empty_fields=payload.hide_empty_fields,
     )
     db.add(template)
     await db.commit()
@@ -98,6 +103,16 @@ async def update_report_template(
         template.header_title = payload.header_title.strip()
     if payload.export_format_default is not None:
         template.export_format_default = payload.export_format_default
+    if payload.orientation is not None:
+        template.orientation = payload.orientation
+    if payload.page_break_per_group is not None:
+        template.page_break_per_group = payload.page_break_per_group
+    if payload.layout_mode is not None:
+        template.layout_mode = payload.layout_mode
+    if payload.show_kpis is not None:
+        template.show_kpis = payload.show_kpis
+    if payload.hide_empty_fields is not None:
+        template.hide_empty_fields = payload.hide_empty_fields
 
     await db.commit()
     await db.refresh(template)
@@ -132,6 +147,11 @@ async def generate_report(
     include_comments = req.include_atc_comments if req.include_atc_comments is not None else True
     header_title = req.header_title or "ATC Vision — Relatório de Confiabilidade"
     export_format = req.format.lower()
+    orientation = req.orientation
+    page_break_per_group = req.page_break_per_group
+    layout_mode = req.layout_mode
+    show_kpis = req.show_kpis
+    hide_empty_fields = req.hide_empty_fields
 
     if req.template_id:
         t_res = await db.execute(select(ReportTemplate).where(ReportTemplate.id == req.template_id))
@@ -143,6 +163,22 @@ async def generate_report(
             if req.include_atc_comments is None and tmpl.include_atc_comments is not None:
                 include_comments = tmpl.include_atc_comments
             header_title = req.header_title or tmpl.header_title
+            if orientation is None:
+                orientation = tmpl.orientation
+            if page_break_per_group is None:
+                page_break_per_group = tmpl.page_break_per_group
+            if layout_mode is None:
+                layout_mode = tmpl.layout_mode
+            if show_kpis is None:
+                show_kpis = tmpl.show_kpis
+            if hide_empty_fields is None:
+                hide_empty_fields = tmpl.hide_empty_fields
+
+    resolved_orientation = orientation or "landscape"
+    resolved_page_break = bool(page_break_per_group) if page_break_per_group is not None else False
+    resolved_layout_mode = layout_mode or "auto"
+    resolved_show_kpis = True if show_kpis is None else bool(show_kpis)
+    resolved_hide_empty = bool(hide_empty_fields) if hide_empty_fields is not None else False
 
     if not selected_fields:
         selected_fields = [f["key"] for f in FIELD_DEFINITIONS if f["default"]]
@@ -197,6 +233,12 @@ async def generate_report(
             sort_key=sort_key,
             area_order_map=area_order_map,
             area_label_map=area_label_map,
+            orientation=resolved_orientation,
+            page_break_per_group=resolved_page_break,
+            layout_mode=resolved_layout_mode,
+            show_kpis=resolved_show_kpis,
+            hide_empty_fields=resolved_hide_empty,
+            subtitle=req.subtitle,
         )
         return Response(
             content=pdf_bytes,
@@ -215,6 +257,9 @@ async def generate_report(
             sort_key=sort_key,
             area_order_map=area_order_map,
             area_label_map=area_label_map,
+            orientation=resolved_orientation,
+            show_kpis=resolved_show_kpis,
+            subtitle=req.subtitle,
         )
         return Response(
             content=xlsx_bytes,
@@ -250,6 +295,12 @@ async def generate_report(
             sort_key=sort_key,
             area_order_map=area_order_map,
             area_label_map=area_label_map,
+            orientation=resolved_orientation,
+            page_break_per_group=resolved_page_break,
+            layout_mode=resolved_layout_mode,
+            show_kpis=resolved_show_kpis,
+            hide_empty_fields=resolved_hide_empty,
+            subtitle=req.subtitle,
         )
         return Response(
             content=html_text.encode("utf-8"),
