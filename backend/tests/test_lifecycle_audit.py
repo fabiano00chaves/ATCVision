@@ -661,3 +661,94 @@ async def test_ingest_pdf_orphan_file_cleanup_on_db_rollback():
     finally:
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_ingest_consolidation_nota_to_ordem_and_confirmation_merge():
+    """Verifica consolidação Nota->Ordem via numero_nota, preservação de flags ATC, merge de confirmações/HH
+    e recomputação de ultima_confirmacao_em/search_text sem duplicar registros."""
+    import tempfile
+    from pathlib import Path
+    import pymupdf as fitz
+    from app.services.occurrence_service import ingest_pdf_file
+
+    os.makedirs(settings.STORAGE_DIR, exist_ok=True)
+    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as t1:
+        p1_path = Path(t1.name)
+    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as t2:
+        p2_path = Path(t2.name)
+
+    try:
+        # PDF 1: Nota-only (sem número de Ordem ainda), 1 confirmação (60 MIN) e jump PENDENTE
+        d1 = fitz.open()
+        pg1 = d1.new_page(width=595, height=842)
+        pg1.insert_text((42, 40), "Manut.Corr.-Mau func 900005991234 FALHA CONSOLIDACAO SENSOR", fontsize=8.5)
+        pg1.insert_text((42, 55), "Data da abertura: 07.12.2026  Creation Time : 10:00:00  Turno : Turno A", fontsize=8.5)
+        pg1.insert_text((42, 70), "Posição funcional : BT-ST-BOF1-01-07-02-7P", fontsize=8.5)
+        pg1.insert_text((42, 85), "Confirmações", fontsize=8.5)
+        pg1.insert_text((42, 100), "07.12.2026 11:00:00 TURNO ELET ACIA 50019041 TECNICO UM 60 MIN", fontsize=8.5)
+        pg1.insert_text((42, 115), "By-pass ou Jump Anormais  FORÇE NA INDICAÇÃO DE TRAVA FECHADA", fontsize=8.5)
+        d1.save(str(p1_path))
+        d1.close()
+
+        # PDF 2: Mesma Nota agora vinculada à Ordem 900040991234 + nova confirmação (90 MIN) + eliminação RETIRADO
+        d2 = fitz.open()
+        pg2 = d2.new_page(width=595, height=842)
+        pg2.insert_text((42, 40), "Manut.Corr.-Mau func 900005991234 FALHA CONSOLIDACAO SENSOR", fontsize=8.5)
+        pg2.insert_text((42, 55), "Manutenção Corr. - 900040991234 FALHA CONSOLIDACAO SENSOR", fontsize=8.5)
+        pg2.insert_text((42, 70), "Ordem Planejada Ordem Confirmada", fontsize=8.5)
+        pg2.insert_text((42, 85), "Data da abertura: 07.12.2026  Creation Time : 10:00:00  Turno : Turno A", fontsize=8.5)
+        pg2.insert_text((42, 100), "Posição funcional : BT-ST-BOF1-01-07-02-7P", fontsize=8.5)
+        pg2.insert_text((42, 115), "Confirmações", fontsize=8.5)
+        pg2.insert_text((42, 130), "07.12.2026 11:00:00 TURNO ELET ACIA 50019041 TECNICO UM 60 MIN", fontsize=8.5)
+        pg2.insert_text((42, 145), "07.12.2026 19:00:00 TURNO ELET ACIA 50029415 TECNICO DOIS 90 MIN", fontsize=8.5)
+        pg2.insert_text((42, 160), "07.12.2026 19:45:10 50029415", fontsize=8.5)
+        pg2.insert_text((42, 172), "NORMALIZADO SENSOR.", fontsize=8.5)
+        pg2.insert_text((42, 190), "Tarefas", fontsize=8.5)
+        pg2.insert_text((42, 202), "Ações eliminação Jump e Force  RETIRADO FORÇE", fontsize=8.5)
+        pg2.insert_text((42, 214), "By-pass ou Jump Anormais  FORÇE NA INDICAÇÃO DE TRAVA FECHADA", fontsize=8.5)
+        d2.save(str(p2_path))
+        d2.close()
+
+        async with TestSessionLocal() as db:
+            doc1, c1, u1, st1 = await ingest_pdf_file(db, p1_path, "consolid_p1.pdf", source="TEST")
+            assert st1 == "created" and c1 == 1 and u1 == 0
+
+            occ_res = await db.execute(select(Occurrence).where(Occurrence.numero_nota == "900005991234"))
+            occ1 = occ_res.scalar_one()
+            assert occ1.unique_sap_key == "N900005991234"
+            assert occ1.jump_status == "PENDENTE"
+            occ1.flag_relevante = True
+            occ1.status_atc = "EM_ANALISE"
+            await db.commit()
+
+            doc2, c2, u2, st2 = await ingest_pdf_file(db, p2_path, "consolid_p2.pdf", source="TEST")
+            assert st2 == "created" and c2 == 0 and u2 == 1
+
+            all_res = await db.execute(select(Occurrence).where(Occurrence.numero_nota == "900005991234"))
+            rows = all_res.scalars().all()
+            assert len(rows) == 1
+            merged = rows[0]
+            assert merged.unique_sap_key == "900040991234"
+            assert merged.numero_ordem == "900040991234"
+            assert merged.flag_relevante is True
+            assert merged.status_atc == "EM_ANALISE"
+            assert merged.jump_status == "RETIRADO"
+            assert merged.hh_total_minutos == 150
+            assert merged.quantidade_executantes == 2
+            assert merged.ultima_confirmacao_em == datetime(2026, 12, 7, 19, 45, 10)
+            assert merged.search_text and "900040991234" in merged.search_text and "TECNICO DOIS" in merged.search_text
+
+            conf_res = await db.execute(
+                select(OccurrenceConfirmation).where(OccurrenceConfirmation.occurrence_id == merged.id)
+            )
+            assert len(conf_res.scalars().all()) == 2
+
+            map_res = await db.execute(
+                select(OccurrencePdfMapping).where(OccurrencePdfMapping.occurrence_id == merged.id)
+            )
+            assert len(map_res.scalars().all()) == 2
+    finally:
+        for p in (p1_path, p2_path):
+            if p.exists():
+                p.unlink()

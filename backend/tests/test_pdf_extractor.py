@@ -263,3 +263,100 @@ def test_real_sap_pm_layout_orders_900040_titles_paired_headers_and_objeto_secti
     assert o4.numero_nota == "900005351874"
     assert o4.numero_ordem == "900040313695"
     assert o4.titulo == "MLC03# Painel da Barra Falsa 6"
+
+
+def test_real_sap_status_objetos_dual_defeito_conf_dedup_jump_elim_and_multispace_bbox():
+    """Covers Portuguese status phrases, columnar Lista de objetos wrapping, right-col Defeito/Causa split,
+    indented confirmation title-echo suppression, multi-space title bbox, and Ações eliminação Jump/Force.
+    """
+    doc = fitz.open()
+    p1 = doc.new_page(width=595, height=842)
+
+    # Record 1: Multi-space title, dual-col Defeito/Causa, columnar Lista de objetos, per-row conf title echoes,
+    # and Ações eliminação Jump e Force RETIRADO FORÇE
+    p1.insert_text((42.5, 40), "Notificação geral", fontsize=8.5)
+    p1.insert_text((170.4, 40), "900005310615", fontsize=8.5)
+    p1.insert_text((252.2, 40), "CONV.1  FALHA FECHAMENTO", fontsize=8.5)
+    p1.insert_text((42.5, 52), "Geral", fontsize=8.5)
+    p1.insert_text((252.2, 52), "A ser processada", fontsize=8.5)
+    p1.insert_text((42.5, 64), "Serviços auxiliares e", fontsize=8.5)
+    p1.insert_text((170.4, 64), "900040118073", fontsize=8.5)
+    p1.insert_text((252.2, 64), "CONV.1  FALHA FECHAMENTO", fontsize=8.5)
+    p1.insert_text((42.5, 76), "administrativos", fontsize=8.5)
+    p1.insert_text((252.2, 76), "Ordem Aberta Ordem Confirmada", fontsize=8.5)
+    p1.insert_text((42.5, 92), "Data da abertura:  24.11.2026  Grupo de planejamento : 049 / AT00", fontsize=8.5)
+    p1.insert_text((42.5, 104), "Creation Time :  05:27:09  Reportado por : STGEET01", fontsize=8.5)
+    p1.insert_text((42.5, 116), "Turno : Turno A  Reportado por (pessoa) : GOBBI FERNANDO", fontsize=8.5)
+    p1.insert_text((42.5, 132), "Posição funcional : BT-ST-BOF1-01-07-02-7P", fontsize=8.5)
+    p1.insert_text((42.5, 152), "Confirmações", fontsize=8.5)
+    p1.insert_text((42.5, 164), "24.11.2026 04:00:00 TURNO ELET ACIA 50014752 GOBBI FERNANDO 60 MIN", fontsize=8.5)
+    p1.insert_text((99.2, 176), "CONV.1 FALHA FECHAMENTO", fontsize=8.5)
+    p1.insert_text((42.5, 188), "24.11.2026 04:00:00 TURNO ELET ACIA 50019041 IVAN RAMOS 60 MIN", fontsize=8.5)
+    p1.insert_text((99.2, 200), "CONV.1 FALHA FECHAMENTO", fontsize=8.5)
+    p1.insert_text((42.5, 218), "Objeto :", fontsize=8.5)
+    p1.insert_text((42.5, 230), "Defeito :", fontsize=8.5)
+    p1.insert_text((91.1, 230), "Falha de função", fontsize=8.5)
+    p1.insert_text((453.5, 230), "FECHAMENTO FORA DA POSIÇÃO", fontsize=8.5)
+    p1.insert_text((42.5, 242), "Causa :", fontsize=8.5)
+    p1.insert_text((99.2, 242), "Fora do padrão", fontsize=8.5)
+    p1.insert_text((453.5, 242), "FALHA NO FECHAMENTO", fontsize=8.5)
+    p1.insert_text((42.5, 260), "Tarefas", fontsize=8.5)
+    p1.insert_text((42.5, 272), "Ações eliminação Jump e Force  RETIRADO FORÇE", fontsize=8.5)
+    p1.insert_text((42.5, 284), "By-pass ou Jump Anormais  FORÇE NA INDICAÇÃO DE TRAVA FECHADA", fontsize=8.5)
+    p1.insert_text((42.5, 304), "Lista de objetos", fontsize=8.5)
+    p1.insert_text((42.5, 316), "Ordenar  Posição funcional  Descrição :  Equipamento :  Description", fontsize=8.5)
+    p1.insert_text((99.2, 326), ":", fontsize=8.5)
+    p1.insert_text((99.2, 338), "BT-ST-BOF1-01-07-", fontsize=8.5)
+    p1.insert_text((212.6, 338), "LIMITES DO", fontsize=8.5)
+    p1.insert_text((99.2, 348), "02-7P", fontsize=8.5)
+    p1.insert_text((212.6, 348), "IÇAMENTO", fontsize=8.5)
+
+    # Record 2: Preventiva Condicional with Anomalia vermelha priority and non-title short confirmation
+    p2 = doc.new_page(width=595, height=842)
+    p2.insert_text((42.5, 40), "Manut. Prev. Bas. Co  900005274347  TURN-MES-TROCAR GUMME", fontsize=8.5)
+    p2.insert_text((42.5, 52), "Anomalia vermelha de ronda de inspeção", fontsize=8.5)
+    p2.insert_text((252.2, 62), "A ser processada", fontsize=8.5)
+    p2.insert_text((42.5, 74), "Manut. Prev. Baseada  900039928452  TURN-MES-TROCAR GUMME", fontsize=8.5)
+    p2.insert_text((42.5, 86), "condição", fontsize=8.5)
+    p2.insert_text((252.2, 86), "Ordem Programada Impedimentos não Previstos Ordem", fontsize=8.5)
+    p2.insert_text((42.5, 102), "Data da abertura: 10.11.2026  Creation Time : 13:13:12  Turno : E - Manhã", fontsize=8.5)
+    p2.insert_text((42.5, 114), "Posição funcional : BT-ST-CCS1-05-09-06-02", fontsize=8.5)
+    p2.insert_text((42.5, 134), "Confirmações", fontsize=8.5)
+    p2.insert_text((42.5, 146), "07.12.2026 22:00:00 TURNO MEC ACIA 30014385 BRUNO 60 MIN", fontsize=8.5)
+    p2.insert_text((99.2, 158), "REALIZADO", fontsize=8.5)
+    p2.insert_text((42.5, 170), "07.12.2026 23:00:00 TURNO MEC ACIA 50019420 CELIO 60 MIN", fontsize=8.5)
+    p2.insert_text((99.2, 182), "REALIZADO", fontsize=8.5)
+    p2.insert_text((42.5, 194), "07.12.2026 23:09:41 30014385", fontsize=8.5)
+    p2.insert_text((42.5, 206), "TROCA CONCLUIDA.", fontsize=8.5)
+
+    res = extract_from_document(doc)
+    assert len(res.occurrences) == 2
+
+    o1, o2 = res.occurrences
+    assert o1.titulo == "CONV.1 FALHA FECHAMENTO"
+    assert "titulo" in o1.field_bboxes
+    assert o1.status_ordem and "Ordem Aberta" in o1.status_ordem and "Ordem Confirmada" in o1.status_ordem
+    assert o1.defeito == "Falha de função"
+    assert o1.causa == "Fora do padrão"
+    assert o1.observacoes_objeto and "FECHAMENTO FORA DA POSIÇÃO" in o1.observacoes_objeto
+    assert "BT-ST-BOF1-01-07-" not in (o1.observacoes_objeto or "")
+    assert o1.objetos == [
+        {
+            "ordem": None,
+            "posicao_funcional": "BT-ST-BOF1-01-07-02-7P",
+            "descricao": "LIMITES DO IÇAMENTO",
+            "equipamento": None,
+            "description": None,
+        }
+    ]
+    assert o1.descricao_curta_objeto == "LIMITES DO IÇAMENTO"
+    assert o1.texto_confirmacao is None
+    assert o1.tem_jump_force is True
+    assert o1.jump_status == "RETIRADO"
+    assert o1.detalhe_jump_tarefas and "RETIRADO FORÇE" in o1.detalhe_jump_tarefas
+
+    assert o2.prioridade_sap == "Anomalia vermelha de ronda de inspeção"
+    assert o2.status_ordem and "Ordem Programada" in o2.status_ordem
+    assert o2.texto_confirmacao is not None
+    assert o2.texto_confirmacao.count("REALIZADO") == 1
+    assert "TROCA CONCLUIDA." in o2.texto_confirmacao

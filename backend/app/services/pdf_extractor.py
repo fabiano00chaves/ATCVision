@@ -144,17 +144,18 @@ SECTIONS: list[tuple[str, re.Pattern[str]]] = [
     ("avaria", re.compile(r"^\s*(?:In[íi]cio\s+(?:da\s+)?avaria|Dados\s+(?:da\s+)?avaria)\b", re.I)),
 ]
 JUMP_RE = re.compile(r"By\s*-?\s*pass\s+ou\s+Jumps?\s+Anormai?s?\s*:?", re.I)
+JUMP_ELIM_RE = re.compile(r"A[çc][õo]es\s+elimina[çc][ãa]o\s+(?:de\s+)?Jump\s*(?:e|ou|/)\s*For[çc]e\w*\s*:?", re.I)
 OPERATION_ROW_RE = re.compile(r"^\s*(?:Opera[çc][ãa]o\s*:?\s*)?(0\d{2}0)\b\s*[-–:]?\s*(.*)$")
 CONFIRM_ROW_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*MIN\b", re.I)
 NEGATIVE_VALUE_RE = re.compile(r"^\s*(?:n[ãa]o|nao|n|na|n/a|nenhum[a]?|sem|-+|0|x?\s*n[ãa]o)\s*\.?\s*$", re.I)
 POSITIVE_FLAG_RE = re.compile(r"^\s*(?:sim|s|x|yes|\[x\]|☒|✔|✓)\b", re.I)
 JUMP_KEYWORD_RE = re.compile(
-    r"\b(jump\w*|jumper\w*|by-?\s?pass\w*|forces?|for[çc]ad[oa]s?|for[çc]amento|for[çc]ou)\b", re.I)
+    r"\b(jump\w*|jumper\w*|by-?\s?pass\w*|for[çc]es?|for[çc]ad[oa]s?|for[çc]amento|for[çc]ou)\b", re.I)
 JUMP_RETIRADO_RE = re.compile(
     r"(?:"
-    r"\b(?:jump\w*|jumper\w*|by-?\s?pass\w*|forces?|for[çc]ad[oa]s?)\b\W+(?:\w+\W+){0,3}?\b(?:retirad[oa]s?|removid[oa]s?|normalizad[oa]s?|desfeit[oa]s?|cancelad[oa]s?|desativad[oa]s?|restaurad[oa]s?|desfor[çc]ad[oa]s?)\b"
+    r"\b(?:jump\w*|jumper\w*|by-?\s?pass\w*|for[çc]es?|for[çc]ad[oa]s?)\b\W+(?:\w+\W+){0,3}?\b(?:retirad[oa]s?|removid[oa]s?|normalizad[oa]s?|desfeit[oa]s?|cancelad[oa]s?|desativad[oa]s?|restaurad[oa]s?|desfor[çc]ad[oa]s?)\b"
     r"|"
-    r"\b(?:retirad[oa]s?|removid[oa]s?|normalizad[oa]s?|desfeit[oa]s?|cancelad[oa]s?|desativad[oa]s?|restaurad[oa]s?|desfor[çc]ad[oa]s?)\b\W+(?:\w+\W+){0,3}?\b(?:jump\w*|jumper\w*|by-?\s?pass\w*|forces?|for[çc]ad[oa]s?)\b"
+    r"\b(?:retirad[oa]s?|removid[oa]s?|normalizad[oa]s?|desfeit[oa]s?|cancelad[oa]s?|desativad[oa]s?|restaurad[oa]s?|desfor[çc]ad[oa]s?)\b\W+(?:\w+\W+){0,3}?\b(?:jump\w*|jumper\w*|by-?\s?pass\w*|for[çc]es?|for[çc]ad[oa]s?)\b"
     r")",
     re.I,
 )
@@ -166,6 +167,21 @@ PANE_TITLE_RE = re.compile(r"\bpane\b", re.I)
 NEGATION_BEFORE_RE = re.compile(r"(sem|n[ãa]o|nao|nenhum[a]?|retirad[oa]s?|removid[oa]s?)\W+(?:\w+\W+){0,2}$", re.I)
 SAP_STATUS_RE = re.compile(
     r"\b(ABER|LIB|LIBE|ENTE|ENCE|ENTP|IMPR|CAPC|CONF|CNF|MSPN|NOPR|ORAS|NOCO|MDOC|ATRI|PREC|CDES|EMEX|ENCT|PLAN|AGPR)\b")
+SAP_STATUS_PHRASES_RE = re.compile(
+    r"\b("
+    r"Ordem\s+(?:Planejada|Programada|Confirmada|Aberta|Encerrada)|"
+    r"Tecnicamente\s+Encerrada|"
+    r"A\s+ser\s+processada|"
+    r"Impedimentos\s+n[ãa]o(?:\s+Previstos)?|"
+    r"A[çc][ãa]o\s+de\s*Bloqueio\s+n[ãa]o\s+necess[áa]ria|"
+    r"Programada"
+    r")\b",
+    re.I,
+)
+PRIO_STANDALONE_RE = re.compile(
+    r"\s*(Imediat[oa]|Geral|Normal|Alta|M[ée]dia|Baixa|Urgente|Uma\s+vez|Anomalia\s+vermelha(?:\s+de\s+ronda\s+de\s+inspe[çc][ãa]o)?)\s*",
+    re.I,
+)
 
 # Page noise
 HDR_COMPANY_RE = re.compile(r"^\s*ArcelorMittal\b", re.I)
@@ -774,6 +790,27 @@ def _negated(text: str, pos: int) -> bool:
     return bool(NEGATION_BEFORE_RE.search(text[max(0, pos - 30):pos]))
 
 
+def _find_text_span(haystack: str, needle: str) -> tuple[int, int] | None:
+    """Locate needle in haystack tolerating multi-space PDF span gaps."""
+    if not haystack or not needle:
+        return None
+    idx = haystack.find(needle)
+    if idx >= 0:
+        return idx, idx + len(needle)
+    tokens = needle.split()
+    if not tokens:
+        return None
+    rx = re.compile(r"\s+".join(re.escape(tok) for tok in tokens))
+    m = rx.search(haystack)
+    return (m.start(), m.end()) if m else None
+
+
+def _normalize_status_phrase(raw: str) -> str:
+    s = clean_spaces(raw)
+    s = re.sub(r"A[çc][ãa]o\s+de\s*Bloqueio\s+n[ãa]o\s+necess[áa]ria", "Ação de Bloqueio não necessária", s, flags=re.I)
+    return s
+
+
 class RecordParser:
     def __init__(self, tipo: str, lines: list[LineToken], marker_rel: int,
                  specialty_rules: dict[str, list[str]] | None = None):
@@ -807,6 +844,8 @@ class RecordParser:
                         break
                 if kind is None and JUMP_RE.search(ln.text):
                     kind = "jump"
+                if kind is None and JUMP_ELIM_RE.search(ln.text):
+                    kind = "jump_elim"
                 if kind is None and OPERATION_ROW_RE.match(ln.text) and current and current[0] in ("desc_ordem", "operacoes", "op"):
                     kind = "op"
             if kind:
@@ -837,6 +876,8 @@ class RecordParser:
                 self.parse_confirmations(head, body)
             elif kind == "jump":
                 self.parse_jump(head, body)
+            elif kind == "jump_elim":
+                self.parse_jump_elim(head, body)
             elif kind == "objeto":
                 self.parse_generic_labels(body)
             elif kind == "avaria":
@@ -927,16 +968,16 @@ class RecordParser:
                     chosen = before_seg or after_seg
                     if chosen:
                         title_parts.append(chosen)
-                        off = t.find(chosen)
-                        if off >= 0:
-                            self.add_box("titulo", ln, off, off + len(chosen))
+                        span = _find_text_span(t, chosen)
+                        if span:
+                            self.add_box("titulo", ln, span[0], span[1])
                     continue
             seg_clean = _clean_title_segment(t[:label_end])
             if seg_clean:
                 title_parts.append(seg_clean)
-                off = t.find(seg_clean)
-                if off >= 0:
-                    self.add_box("titulo", ln, off, off + len(seg_clean))
+                span = _find_text_span(t, seg_clean)
+                if span:
+                    self.add_box("titulo", ln, span[0], span[1])
 
         if not title_parts:
             # Check paired Ordem header line or non-noise header line right below marker
@@ -950,9 +991,9 @@ class RecordParser:
                 cand = _clean_title_segment(candidate_raw)
                 if cand:
                     title_parts.append(cand)
-                    off = nt.find(cand)
-                    if off >= 0:
-                        self.add_box("titulo", nxt, off, off + len(cand))
+                    span = _find_text_span(nt, cand)
+                    if span:
+                        self.add_box("titulo", nxt, span[0], span[1])
                     break
         o.titulo = clean_spaces(" ".join(title_parts))[:500] or "(sem título)"
 
@@ -970,18 +1011,29 @@ class RecordParser:
             o.status_ordem = val("status")[:120]
             box("status", "status_ordem")
         else:
-            codes = []
-            for ln in lines:
-                codes += SAP_STATUS_RE.findall(ln.text)
-            if codes:
-                o.status_ordem = " ".join(dict.fromkeys(codes))
+            status_tokens: list[str] = []
+            for ln in lines[:8]:
+                if FL_CODE_RE.search(ln.text):
+                    break
+                for m in SAP_STATUS_PHRASES_RE.finditer(ln.text):
+                    phrase = _normalize_status_phrase(m.group(1))
+                    # Avoid standalone 'Programada' when 'Ordem Programada' is already present
+                    if phrase.lower() == "programada" and any("programada" in s.lower() for s in status_tokens):
+                        continue
+                    status_tokens.append(phrase)
+                    self.add_box("status_ordem", ln, m.start(1), m.end(1))
+                for m in SAP_STATUS_RE.finditer(ln.text):
+                    status_tokens.append(m.group(1))
+                    self.add_box("status_ordem", ln, m.start(1), m.end(1))
+            if status_tokens:
+                o.status_ordem = " | ".join(dict.fromkeys(status_tokens))[:120]
         if val("prioridade"):
-            o.prioridade_sap = val("prioridade")[:40]
+            o.prioridade_sap = val("prioridade")[:60]
         elif not o.prioridade_sap:
             for ln in lines[self.marker_rel : min(len(lines), self.marker_rel + 4)]:
-                pm = re.fullmatch(r"\s*(Imediat[oa]|Geral|Normal|Alta|M[ée]dia|Baixa|Urgente|Uma\s+vez)\s*", ln.text, re.I)
+                pm = PRIO_STANDALONE_RE.fullmatch(ln.text)
                 if pm:
-                    o.prioridade_sap = clean_spaces(pm.group(1)).capitalize()
+                    o.prioridade_sap = clean_spaces(pm.group(1)).capitalize()[:60]
                     break
         if val("tipo_ordem"):
             o.tipo_ordem_sap = val("tipo_ordem")[:120]
@@ -1121,15 +1173,42 @@ class RecordParser:
         return s
 
     # -- generic labels found anywhere --
+    @staticmethod
+    def _split_catalog_and_note(h: LabelHit) -> tuple[str, str | None]:
+        """Separate SAP catalog code (left col <320pt) from right-column free-text note (>=320pt)."""
+        left_parts: list[str] = []
+        right_parts: list[str] = []
+        used_spans = False
+        for sp in h.line.spans:
+            if sp.end <= h.vstart or sp.start >= h.vend:
+                continue
+            used_spans = True
+            seg = clean_spaces(h.line.text[max(sp.start, h.vstart) : min(sp.end, h.vend)])
+            if not seg:
+                continue
+            if sp.bbox[0] >= 320.0 and left_parts:
+                right_parts.append(seg)
+            else:
+                left_parts.append(seg)
+        if used_spans and left_parts:
+            return clean_spaces(" ".join(left_parts)), (clean_spaces(" ".join(right_parts)) or None)
+        return h.value, None
+
     def _apply_generic(self, h: LabelHit) -> None:
         o = self.o
         v = h.value
         if h.key == "defeito" and v and not o.defeito:
-            o.defeito = v[:300]
+            cat, note = self._split_catalog_and_note(h)
+            o.defeito = (cat or v)[:255]
             self.add_box("defeito", h.line, h.lstart, h.vend)
+            if note and note.lower() not in (o.titulo or "").lower():
+                o.observacoes_objeto = clean_spaces(f"{o.observacoes_objeto or ''} Defeito: {note}")
         elif h.key == "causa" and v and not o.causa:
-            o.causa = v[:300]
+            cat, note = self._split_catalog_and_note(h)
+            o.causa = (cat or v)[:255]
             self.add_box("causa", h.line, h.lstart, h.vend)
+            if note and note.lower() not in (o.titulo or "").lower():
+                o.observacoes_objeto = clean_spaces(f"{o.observacoes_objeto or ''} Causa: {note}")
         elif h.key == "parte_objeto" and v:
             o.observacoes_objeto = clean_spaces(f"{o.observacoes_objeto or ''} Parte: {v}")
             self.add_box("objetos", h.line, h.lstart, h.vend)
@@ -1185,10 +1264,43 @@ class RecordParser:
         o = self.o
         self.add_lines("objetos", [head] + body)
         obs: list[str] = []
+
+        def _join_wrapped(prev: str | None, nxt: str) -> str:
+            if not prev:
+                return nxt
+            return f"{prev}{nxt}" if prev.endswith("-") else f"{prev} {nxt}"
+
+        def _push_obj(cur: dict[str, Any] | None) -> None:
+            if not cur:
+                return
+            fl_raw = clean_spaces(cur.get("fl_raw", ""))
+            fl_m = FL_CODE_RE.search(fl_raw)
+            fl_code = normalize_functional_location(fl_m.group(1)) if fl_m else (normalize_functional_location(fl_raw) if fl_raw.upper().startswith("BT-") else None)
+            desc = clean_spaces(cur.get("desc_raw", "")) or None
+            equip = clean_spaces(cur.get("equip_raw", "")) or None
+            descr2 = clean_spaces(cur.get("descr2_raw", "")) or None
+            if not (fl_code or desc or equip or descr2):
+                return
+            if len(o.objetos) < 20:
+                o.objetos.append({
+                    "ordem": cur.get("ordem"),
+                    "posicao_funcional": fl_code,
+                    "descricao": desc,
+                    "equipamento": equip,
+                    "description": descr2,
+                })
+            if not o.descricao_curta_objeto and (desc or descr2):
+                o.descricao_curta_objeto = (desc or descr2 or "")[:300]
+            if not o.posicao_funcional and fl_code:
+                o.posicao_funcional, o.arvore_planta = fl_code, arvore_from_fl(fl_code)
+
+        cur_obj: dict[str, Any] | None = None
         for ln in body:
             hits = scan_labels(ln, ["defeito", "causa", "parte_objeto", "observacao", "equipamento",
                                     "inicio_avaria", "fim_avaria", "duracao_avaria", "duracao_pane", "pane"])
             if hits:
+                _push_obj(cur_obj)
+                cur_obj = None
                 for h in hits:
                     if h.key == "equipamento":
                         if not o.equipamento_codigo:
@@ -1196,9 +1308,17 @@ class RecordParser:
                     else:
                         self._apply_generic(h)
                 continue
-            mm = re.match(r"^\s*(\d{1,4})\s+(.*)$", ln.text)
-            if mm and len(o.objetos) < 20:
-                rest = mm.group(2)
+
+            t_clean = clean_spaces(ln.text)
+            if not t_clean or t_clean == ":":
+                continue
+
+            # Explicit numbered table row (e.g. '0010 BT-ST-...  Desc  123456')
+            mm_num = re.match(r"^\s*(\d{3,4})\s+(.*)$", ln.text)
+            if mm_num:
+                _push_obj(cur_obj)
+                cur_obj = None
+                rest = mm_num.group(2)
                 fl = FL_CODE_RE.search(rest)
                 fl_code = normalize_functional_location(fl.group(1)) if fl else None
                 if fl:
@@ -1212,17 +1332,53 @@ class RecordParser:
                         break
                 descricao = cols[0] if cols else None
                 description = " ".join(cols[1:]) or None
-                o.objetos.append({"ordem": mm.group(1), "posicao_funcional": fl_code, "descricao": descricao,
-                                  "equipamento": equip, "description": description})
-                if not o.descricao_curta_objeto and (descricao or description):
-                    o.descricao_curta_objeto = (descricao or description or "")[:300]
-                if not o.posicao_funcional and fl_code:
-                    o.posicao_funcional, o.arvore_planta = fl_code, arvore_from_fl(fl_code)
+                _push_obj({
+                    "ordem": mm_num.group(1),
+                    "fl_raw": fl_code or "",
+                    "desc_raw": descricao or "",
+                    "equip_raw": equip or "",
+                    "descr2_raw": description or "",
+                })
+                if not o.posicao_funcional and fl_code and fl:
                     self.add_box("posicao_funcional", ln, *(fl.span(1)))
+                continue
+
+            # Columnar SAP 'Lista de objetos' spans (Posição funcional x~99..208, Descrição x~210..324, Equipamento x~324..438, Description x>=438)
+            col_fl, col_desc, col_eq, col_d2 = [], [], [], []
+            for sp in ln.spans:
+                seg = clean_spaces(ln.text[sp.start:sp.end])
+                if not seg or seg == ":":
+                    continue
+                x0 = sp.bbox[0]
+                if 85.0 <= x0 < 208.0:
+                    col_fl.append(seg)
+                elif 208.0 <= x0 < 324.0:
+                    col_desc.append(seg)
+                elif 324.0 <= x0 < 438.0:
+                    col_eq.append(seg)
+                elif x0 >= 438.0:
+                    col_d2.append(seg)
+                else:
+                    obs.append(seg)
+
+            if col_fl or col_desc or col_eq or col_d2:
+                fl_seg = clean_spaces(" ".join(col_fl))
+                starts_new = bool(re.match(r"^BT-ST-", fl_seg, re.I))
+                if starts_new or cur_obj is None:
+                    _push_obj(cur_obj)
+                    cur_obj = {"ordem": None, "fl_raw": "", "desc_raw": "", "equip_raw": "", "descr2_raw": ""}
+                if fl_seg:
+                    cur_obj["fl_raw"] = _join_wrapped(cur_obj["fl_raw"], fl_seg)
+                if col_desc:
+                    cur_obj["desc_raw"] = _join_wrapped(cur_obj["desc_raw"], " ".join(col_desc))
+                if col_eq:
+                    cur_obj["equip_raw"] = _join_wrapped(cur_obj["equip_raw"], " ".join(col_eq))
+                if col_d2:
+                    cur_obj["descr2_raw"] = _join_wrapped(cur_obj["descr2_raw"], " ".join(col_d2))
             else:
-                t = clean_spaces(ln.text)
-                if t:
-                    obs.append(t)
+                obs.append(t_clean)
+
+        _push_obj(cur_obj)
         if obs:
             o.observacoes_objeto = clean_spaces(f"{o.observacoes_objeto or ''} " + " ".join(obs))[:4000]
 
@@ -1261,8 +1417,27 @@ class RecordParser:
             return
         o.tem_jump_force = True
         o.jump_origem = "LABEL"
-        o.detalhe_jump_tarefas = detail or "By-pass ou Jump Anormais registrado na nota"
+        new_det = detail or "By-pass ou Jump Anormais registrado na nota"
+        o.detalhe_jump_tarefas = (
+            clean_spaces(f"{new_det} | {o.detalhe_jump_tarefas}")[:1000]
+            if o.detalhe_jump_tarefas
+            else new_det[:1000]
+        )
         self.add_lines("jump_tarefas", used)
+
+    def parse_jump_elim(self, head: LineToken, body: list[LineToken]) -> None:
+        o = self.o
+        mm = JUMP_ELIM_RE.search(head.text)
+        value = clean_spaces(head.text[mm.end():] if mm else "")
+        cont = [clean_spaces(ln.text) for ln in body if clean_spaces(ln.text)]
+        detail = clean_spaces(" ".join(([value] if value else []) + cont))
+        if detail and not NEGATIVE_VALUE_RE.match(detail):
+            o.tem_jump_force = True
+            o.jump_origem = o.jump_origem or "LABEL"
+            o.detalhe_jump_tarefas = clean_spaces(f"{o.detalhe_jump_tarefas or ''} | Eliminação: {detail}".lstrip(" |"))[:1000]
+            if JUMP_RETIRADO_RE.search(detail) or re.search(r"\b(?:retirad[oa]s?|removid[oa]s?|normalizad[oa]s?|eliminad[oa]s?)\b", detail, re.I):
+                o.jump_status = "RETIRADO"
+            self.add_lines("jump_tarefas", [head] + body)
 
     def parse_avaria(self, lines: list[LineToken]) -> None:
         for ln in lines:
@@ -1275,7 +1450,10 @@ class RecordParser:
         o = self.o
         rows_lines: list[LineToken] = [head]
         text_lines: list[LineToken] = []
+        seen_indented_shorts: set[str] = set()
+        title_norm = clean_spaces(o.titulo or "").lower()
         tail_text = clean_spaces(SECTIONS[5][1].sub("", head.text))
+        after_row = False
         for ln in body:
             t = ln.text
             dm = re.search(DATE_RE, t)
@@ -1285,12 +1463,32 @@ class RecordParser:
                 if c:
                     o.confirmations.append(c)
                     rows_lines.append(ln)
+                    after_row = True
                     continue
             if CONFIRM_HEADER_RE.search(t) and not o.confirmations:
                 rows_lines.append(ln)
+                after_row = False
                 continue
-            if clean_spaces(t):
-                text_lines.append(ln)
+            cleaned = clean_spaces(t)
+            if not cleaned:
+                continue
+            # SAP prints per-row confirmation short text indented at x~99.2 directly below a confirmation row.
+            # Deduplicate identical per-row echoes and suppress pure echoes of the occurrence title.
+            if after_row and ln.bbox[0] >= 75.0 and not DATETIME_RE.search(t):
+                c_low = cleaned.lower()
+                is_title_echo = bool(
+                    title_norm and (
+                        c_low == title_norm
+                        or (len(c_low) >= 6 and c_low in title_norm)
+                        or (len(title_norm) >= 10 and title_norm in c_low)
+                    )
+                )
+                if is_title_echo or c_low in seen_indented_shorts:
+                    continue
+                seen_indented_shorts.add(c_low)
+            else:
+                after_row = False
+            text_lines.append(ln)
         if tail_text and not CONFIRM_HEADER_RE.search(tail_text):
             text_lines.insert(0, head)
         self.add_lines("confirmacoes", rows_lines)
@@ -1360,7 +1558,7 @@ class RecordParser:
                 if o.tem_jump_force:
                     break
         if o.tem_jump_force:
-            removed = False
+            removed = o.jump_status == "RETIRADO"
             for txt in (
                 o.detalhe_jump_tarefas or "",
                 o.texto_confirmacao or "",
@@ -1368,8 +1566,8 @@ class RecordParser:
                 o.descricao_longa_ordem or "",
                 o.titulo or "",
             ):
-                if not txt:
-                    continue
+                if removed or not txt:
+                    break
                 for jm in JUMP_RETIRADO_RE.finditer(txt):
                     prefix = txt[max(0, jm.start() - 50) : jm.start()]
                     if not JUMP_PENDING_GUARD_RE.search(prefix):
