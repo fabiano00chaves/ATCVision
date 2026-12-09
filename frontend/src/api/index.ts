@@ -10,6 +10,9 @@ import type {
   DocumentCleanupPreview,
   DocumentCleanupRequest,
   DocumentCleanupResult,
+  DocumentReprocessItem,
+  DocumentReprocessRequest,
+  DocumentReprocessResult,
   DocumentStats,
   Facets,
   FailureModes,
@@ -59,6 +62,23 @@ export const documentsApi = {
     request<DocumentCleanupPreview>('/documents/cleanup/preview', { method: 'POST', json: req }),
   cleanup: (req: DocumentCleanupRequest) =>
     request<DocumentCleanupResult>('/documents/cleanup', { method: 'POST', json: req }),
+  reprocessOne: async (id: string): Promise<DocumentReprocessResult> => {
+    const res = await request<DocumentReprocessResult | DocumentReprocessItem>(`/documents/${id}/reprocess`, {
+      method: 'POST',
+    })
+    if ('items' in res) return res
+    return {
+      total_requested: 1,
+      reprocessed_count: res.status === 'reprocessed' ? 1 : 0,
+      skipped_missing_count: res.status === 'missing_file' ? 1 : 0,
+      error_count: res.status === 'error' ? 1 : 0,
+      total_created: res.created_count,
+      total_updated: res.updated_count,
+      items: [res],
+    }
+  },
+  reprocessBatch: (payload: DocumentReprocessRequest) =>
+    request<DocumentReprocessResult>('/documents/reprocess', { method: 'POST', json: payload }),
   remove: (id: string, purge_only = false, delete_occurrences = true) =>
     request<{ ok: boolean; message: string; bytes_freed: number }>(`/documents/${id}`, {
       method: 'DELETE',

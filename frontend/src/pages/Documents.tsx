@@ -1,11 +1,20 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
+import { useQueryClient } from '@tanstack/react-query'
 import { documentsApi } from '@/api'
-import type { DocumentStats, PdfDocument } from '@/api/types'
+import type { DocumentReprocessResult, DocumentStats, PdfDocument } from '@/api/types'
 import { useAuth } from '@/context/AuthContext'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { UploadModal } from '@/components/layout/UploadModal'
 import { DocumentCleanupModal } from '@/components/documents/DocumentCleanupModal'
 import {
@@ -13,6 +22,7 @@ import {
   ArrowUpDown,
   Calendar,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Database,
@@ -29,8 +39,10 @@ import {
   List,
   Loader2,
   MoreVertical,
+  RefreshCw,
   Search,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Trash2,
   X,
@@ -49,6 +61,7 @@ import { fmtNaiveDate, fmtNaiveDateTime, parseNaive } from '@/lib/datetime'
 export function Documents() {
   const { user } = useAuth()
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
 
   const [documents, setDocuments] = useState<PdfDocument[]>([])
   const [stats, setStats] = useState<DocumentStats | null>(null)
@@ -59,6 +72,11 @@ export function Documents() {
   const [uploadOpen, setUploadOpen] = useState(false)
   const [cleanupOpen, setCleanupOpen] = useState(false)
   const [cleanupAction, setCleanupAction] = useState<'purge_binaries' | 'delete_complete'>('purge_binaries')
+  const [reprocessOpen, setReprocessOpen] = useState(false)
+  const [reprocessScope, setReprocessScope] = useState<'all' | 'selected'>('all')
+  const [reprocessingDocId, setReprocessingDocId] = useState<string | null>(null)
+  const [reprocessingBatch, setReprocessingBatch] = useState(false)
+  const [reprocessResult, setReprocessResult] = useState<DocumentReprocessResult | null>(null)
 
   // Filters & Management State
   const [search, setSearch] = useState('')
@@ -232,6 +250,98 @@ export function Documents() {
     }))
   }
 
+  const invalidateReprocessQueries = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['documents'] }),
+      queryClient.invalidateQueries({ queryKey: ['occurrences'] }),
+      queryClient.invalidateQueries({ queryKey: ['dashboards'] }),
+      queryClient.invalidateQueries({ queryKey: ['daily'] }),
+    ])
+    window.dispatchEvent(new Event('atc:occurrence-updated'))
+  }
+
+  const formatReprocessToast = (res: DocumentReprocessResult) => {
+    const parts = [
+      `${res.reprocessed_count} reprocessado(s)`,
+      `${res.total_updated} atualizada(s)`,
+      `${res.total_created} criada(s)`,
+    ]
+    if (res.skipped_missing_count > 0) parts.push(`${res.skipped_missing_count} sem PDF em disco`)
+    if (res.error_count > 0) parts.push(`${res.error_count} erro(s)`)
+    return parts.join(' • ')
+  }
+
+  const handleReprocessSingle = async (doc: PdfDocument) => {
+    if (!user?.is_admin) {
+      toast.error('Apenas administradores podem reprocessar PDFs.')
+      return
+    }
+    if (!doc.has_binary) {
+      toast.warning('Arquivo PDF físico ausente no disco (espaço otimizado).')
+      return
+    }
+    setReprocessingDocId(doc.id)
+    try {
+      const res = await documentsApi.reprocessOne(doc.id)
+      const firstItem = res.items?.[0]
+      if (res.error_count > 0 || firstItem?.status === 'error') {
+        toast.error(`Falha ao reprocessar "${doc.filename}"`, {
+          description: firstItem?.message || formatReprocessToast(res),
+        })
+      } else if (res.skipped_missing_count > 0 || firstItem?.status === 'missing_file') {
+        toast.warning(`Arquivo físico não encontrado para "${doc.filename}"`, {
+          description: firstItem?.message || formatReprocessToast(res),
+        })
+      } else {
+        toast.success(`"${doc.filename}" reprocessado com sucesso!`, {
+          description: `${formatReprocessToast(res)}. Flags, tags e pareceres ATC preservados.`,
+        })
+      }
+      await Promise.all([loadData(page), invalidateReprocessQueries()])
+    } catch (err: any) {
+      toast.error(err?.message || 'Erro ao reprocessar PDF')
+    } finally {
+      setReprocessingDocId(null)
+    }
+  }
+
+  const openBatchReprocessModal = (scope: 'all' | 'selected') => {
+    setReprocessScope(scope)
+    setReprocessResult(null)
+    setReprocessOpen(true)
+  }
+
+  const handleConfirmBatchReprocess = async () => {
+    if (!user?.is_admin || reprocessingBatch) return
+    setReprocessingBatch(true)
+    try {
+      const payload =
+        reprocessScope === 'selected' && selectedDocIds.length > 0
+          ? { document_ids: selectedDocIds, all_documents: false }
+          : { all_documents: true }
+      const res = await documentsApi.reprocessBatch(payload)
+      setReprocessResult(res)
+      if (res.error_count > 0 && res.reprocessed_count === 0) {
+        toast.error('Erro no reprocessamento em lote', { description: formatReprocessToast(res) })
+      } else {
+        toast.success('Reprocessamento de PDFs concluído!', {
+          description: `${formatReprocessToast(res)}. Dados ATC preservados.`,
+        })
+      }
+      await Promise.all([loadData(page), invalidateReprocessQueries()])
+    } catch (err: any) {
+      toast.error(err?.message || 'Erro ao reprocessar PDFs')
+    } finally {
+      setReprocessingBatch(false)
+    }
+  }
+
+  const withBinaryCount = useMemo(() => documents.filter((d) => d.has_binary).length, [documents])
+  const selectedWithBinaryCount = useMemo(
+    () => documents.filter((d) => selectedDocIds.includes(d.id) && d.has_binary).length,
+    [documents, selectedDocIds]
+  )
+
   // Single Document Actions
   const handlePurgeSingle = async (doc: PdfDocument) => {
     if (!user?.is_admin) {
@@ -285,20 +395,38 @@ export function Documents() {
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             {user?.is_admin && (
-              <Button
-                size="xs"
-                variant="outline"
-                onClick={() => {
-                  setCleanupAction('purge_binaries')
-                  setCleanupOpen(true)
-                }}
-                className="gap-1 border-primary/30 hover:bg-primary/10 text-primary font-medium"
-              >
-                <HardDrive className="size-3.5" />
-                Sanear Armazenamento
-              </Button>
+              <>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={withBinaryCount === 0 || reprocessingBatch}
+                  onClick={() => openBatchReprocessModal(selectedDocIds.length > 0 ? 'selected' : 'all')}
+                  className="gap-1 border-sky-500/40 hover:bg-sky-500/10 text-sky-700 dark:text-sky-300 font-medium"
+                  title={
+                    withBinaryCount === 0
+                      ? 'Nenhum PDF físico armazenado para reprocessar'
+                      : 'Reprocessar PDFs armazenados sem perder flags, tags e pareceres ATC'
+                  }
+                >
+                  <RefreshCw className={cn('size-3.5', reprocessingBatch && 'animate-spin')} />
+                  Reprocessar PDFs
+                </Button>
+
+                <Button
+                  size="xs"
+                  variant="outline"
+                  onClick={() => {
+                    setCleanupAction('purge_binaries')
+                    setCleanupOpen(true)
+                  }}
+                  className="gap-1 border-primary/30 hover:bg-primary/10 text-primary font-medium"
+                >
+                  <HardDrive className="size-3.5" />
+                  Sanear Armazenamento
+                </Button>
+              </>
             )}
 
             <Button size="xs" onClick={() => setUploadOpen(true)} className="gap-1">
@@ -592,6 +720,8 @@ export function Documents() {
                               doc={doc}
                               isSelected={selectedDocIds.includes(doc.id)}
                               onToggleSelect={() => toggleDocSelection(doc.id)}
+                              onReprocessSingle={() => handleReprocessSingle(doc)}
+                              isReprocessing={reprocessingDocId === doc.id}
                               onPurgeSingle={() => handlePurgeSingle(doc)}
                               onDeleteSingle={() => handleDeleteSingle(doc)}
                               formatBytes={formatBytes}
@@ -639,6 +769,8 @@ export function Documents() {
                       doc={doc}
                       isSelected={selectedDocIds.includes(doc.id)}
                       onToggleSelect={() => toggleDocSelection(doc.id)}
+                      onReprocessSingle={() => handleReprocessSingle(doc)}
+                      isReprocessing={reprocessingDocId === doc.id}
                       onPurgeSingle={() => handlePurgeSingle(doc)}
                       onDeleteSingle={() => handleDeleteSingle(doc)}
                       formatBytes={formatBytes}
@@ -712,6 +844,22 @@ export function Documents() {
                 <Button
                   size="xs"
                   variant="outline"
+                  disabled={selectedWithBinaryCount === 0 || reprocessingBatch}
+                  onClick={() => openBatchReprocessModal('selected')}
+                  className="gap-1.5 border-sky-500/40 hover:bg-sky-500/10 text-sky-700 dark:text-sky-300 font-medium"
+                  title={
+                    selectedWithBinaryCount === 0
+                      ? 'Nenhum dos PDFs selecionados possui binário em disco'
+                      : 'Reprocessar relatórios selecionados preservando dados ATC'
+                  }
+                >
+                  <RefreshCw className={cn('size-3', reprocessingBatch && 'animate-spin')} />
+                  Reprocessar Selecionados
+                </Button>
+
+                <Button
+                  size="xs"
+                  variant="outline"
                   onClick={() => {
                     setCleanupAction('purge_binaries')
                     setCleanupOpen(true)
@@ -766,6 +914,191 @@ export function Documents() {
           }}
         />
       )}
+
+      {/* Non-destructive Batch Reprocess Confirmation & Result Modal */}
+      <Dialog
+        open={reprocessOpen}
+        onOpenChange={(open) => {
+          if (!reprocessingBatch) setReprocessOpen(open)
+        }}
+      >
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="text-sm font-semibold flex items-center gap-2">
+              <RefreshCw className={cn('size-4 text-sky-600', reprocessingBatch && 'animate-spin')} />
+              Reprocessar PDFs Armazenados (Não-Destrutivo)
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Atualiza os campos extraídos do SAP e coordenadas do PDF usando o extrator atual.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-3 py-1 text-xs">
+            <div className="p-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200 space-y-1">
+              <p className="font-semibold flex items-center gap-1.5">
+                <ShieldCheck className="size-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                Preservação Integral das Análises ATC
+              </p>
+              <p className="text-[11px] leading-relaxed">
+                Flags (<strong>Analisar</strong>, <strong>Relevante</strong>, <strong>Reunião</strong>),{' '}
+                <strong>Status ATC</strong>, <strong>Prioridade</strong>, <strong>Tags</strong>,{' '}
+                <strong>Pareceres/Comentários</strong> e baixas manuais de Jump são <strong>100% preservados</strong>.
+              </p>
+            </div>
+
+            {!reprocessResult ? (
+              <div className="space-y-2">
+                <span className="font-semibold text-foreground block">Escopo do Reprocessamento:</span>
+                <div className="space-y-1.5">
+                  {selectedDocIds.length > 0 && (
+                    <label className="flex items-center justify-between gap-2 p-2 rounded border cursor-pointer hover:bg-muted/40">
+                      <span className="flex items-center gap-2">
+                        <input
+                          type="radio"
+                          name="reprocess-scope"
+                          checked={reprocessScope === 'selected'}
+                          onChange={() => setReprocessScope('selected')}
+                          className="size-3.5"
+                        />
+                        <span>Somente selecionados ({selectedDocIds.length} arquivo(s))</span>
+                      </span>
+                      <Badge variant="outline" className="text-[10px] font-mono">
+                        {selectedWithBinaryCount} com PDF
+                      </Badge>
+                    </label>
+                  )}
+
+                  <label className="flex items-center justify-between gap-2 p-2 rounded border cursor-pointer hover:bg-muted/40">
+                    <span className="flex items-center gap-2">
+                      <input
+                        type="radio"
+                        name="reprocess-scope"
+                        checked={reprocessScope === 'all'}
+                        onChange={() => setReprocessScope('all')}
+                        className="size-3.5"
+                      />
+                      <span>Todo o acervo com PDF em disco ({total} arquivo(s))</span>
+                    </span>
+                    <Badge variant="outline" className="text-[10px] font-mono">
+                      {withBinaryCount} com PDF
+                    </Badge>
+                  </label>
+                </div>
+
+                {((reprocessScope === 'selected' && selectedDocIds.length > selectedWithBinaryCount) ||
+                  (reprocessScope === 'all' && documents.length > withBinaryCount)) && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
+                    <Info className="size-3.5 shrink-0" />
+                    Documentos com binário já liberado do disco serão ignorados com segurança.
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+                  <div className="p-2 rounded border bg-muted/30">
+                    <span className="text-[10px] text-muted-foreground block">Reprocessados</span>
+                    <strong className="text-sm font-mono text-emerald-600 dark:text-emerald-400">
+                      {reprocessResult.reprocessed_count}
+                    </strong>
+                  </div>
+                  <div className="p-2 rounded border bg-muted/30">
+                    <span className="text-[10px] text-muted-foreground block">Atualizadas</span>
+                    <strong className="text-sm font-mono text-primary">{reprocessResult.total_updated}</strong>
+                  </div>
+                  <div className="p-2 rounded border bg-muted/30">
+                    <span className="text-[10px] text-muted-foreground block">Criadas</span>
+                    <strong className="text-sm font-mono text-foreground">{reprocessResult.total_created}</strong>
+                  </div>
+                  <div className="p-2 rounded border bg-muted/30">
+                    <span className="text-[10px] text-muted-foreground block">Ausentes/Erros</span>
+                    <strong className="text-sm font-mono text-amber-600 dark:text-amber-400">
+                      {reprocessResult.skipped_missing_count + reprocessResult.error_count}
+                    </strong>
+                  </div>
+                </div>
+
+                <div className="max-h-52 overflow-y-auto border rounded-md divide-y divide-border/50">
+                  {reprocessResult.items.map((item) => (
+                    <div key={item.document_id} className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                      <div className="min-w-0">
+                        <p className="font-mono truncate font-medium text-foreground">{item.filename}</p>
+                        {item.message && (
+                          <p className="text-[10px] text-muted-foreground truncate">{item.message}</p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <Badge
+                          variant={
+                            item.status === 'reprocessed'
+                              ? 'success'
+                              : item.status === 'missing_file'
+                                ? 'secondary'
+                                : 'destructive'
+                          }
+                          className="text-[9px]"
+                        >
+                          {item.status === 'reprocessed'
+                            ? `${item.updated_count} at. / ${item.created_count} cr.`
+                            : item.status === 'missing_file'
+                              ? 'Sem PDF'
+                              : 'Erro'}
+                        </Badge>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <DialogFooter>
+            {reprocessResult ? (
+              <Button
+                size="sm"
+                onClick={() => {
+                  setReprocessOpen(false)
+                  setSelectedDocIds([])
+                }}
+              >
+                <CheckCircle2 className="size-3.5 mr-1.5" /> Concluir
+              </Button>
+            ) : (
+              <>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setReprocessOpen(false)}
+                  disabled={reprocessingBatch}
+                >
+                  Cancelar
+                </Button>
+                <Button
+                  size="sm"
+                  onClick={handleConfirmBatchReprocess}
+                  disabled={
+                    reprocessingBatch ||
+                    (reprocessScope === 'selected' ? selectedWithBinaryCount === 0 : withBinaryCount === 0)
+                  }
+                  className="bg-sky-600 hover:bg-sky-700 text-white"
+                >
+                  {reprocessingBatch ? (
+                    <>
+                      <Loader2 className="size-3.5 mr-1.5 animate-spin" />
+                      Reprocessando...
+                    </>
+                  ) : (
+                    <>
+                      <RefreshCw className="size-3.5 mr-1.5" />
+                      Iniciar Reprocessamento
+                    </>
+                  )}
+                </Button>
+              </>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }
@@ -774,6 +1107,8 @@ interface DocumentRowProps {
   doc: PdfDocument
   isSelected: boolean
   onToggleSelect: () => void
+  onReprocessSingle: () => void
+  isReprocessing?: boolean
   onPurgeSingle: () => void
   onDeleteSingle: () => void
   formatBytes: (b?: number) => string
@@ -785,6 +1120,8 @@ function DocumentRow({
   doc,
   isSelected,
   onToggleSelect,
+  onReprocessSingle,
+  isReprocessing = false,
   onPurgeSingle,
   onDeleteSingle,
   formatBytes,
@@ -902,6 +1239,28 @@ function DocumentRow({
             <Eye className="size-3" />
             <span className="hidden sm:inline">Ocorrências</span>
           </Button>
+
+          {isAdmin && (
+            <span
+              title={
+                doc.has_binary
+                  ? 'Reprocessar este PDF para atualizar dados SAP e bboxes (preserva flags, tags e pareceres ATC)'
+                  : 'Arquivo PDF físico indisponível (binário liberado no saneamento)'
+              }
+            >
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={!doc.has_binary || isReprocessing}
+                onClick={onReprocessSingle}
+                className="h-6 px-1.5 text-[11px] gap-1 text-sky-700 dark:text-sky-300 border-sky-500/30 hover:bg-sky-500/10 disabled:opacity-40"
+                aria-label={`Reprocessar ${doc.filename}`}
+              >
+                <RefreshCw className={cn('size-3', isReprocessing && 'animate-spin')} />
+                <span className="hidden lg:inline">Reprocessar</span>
+              </Button>
+            </span>
+          )}
 
           {doc.has_binary ? (
             <Button

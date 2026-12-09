@@ -84,3 +84,28 @@ class DocumentCleanupResultOut(BaseModel):
     occurrences_deleted: int
     occurrences_preserved: int
     message: str
+
+
+class DocumentReprocessRequest(BaseModel):
+    document_ids: Optional[List[str]] = None
+    all_documents: bool = False
+
+
+class DocumentReprocessItemOut(BaseModel):
+    document_id: str
+    filename: str
+    status: str  # reprocessed | missing_file | error
+    occurrences_extracted: int = 0
+    created_count: int = 0
+    updated_count: int = 0
+    message: Optional[str] = None
+
+
+class DocumentReprocessOut(BaseModel):
+    total_requested: int
+    reprocessed_count: int
+    skipped_missing_count: int
+    error_count: int
+    total_created: int
+    total_updated: int
+    items: List[DocumentReprocessItemOut]

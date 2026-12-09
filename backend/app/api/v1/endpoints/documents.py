@@ -21,12 +21,21 @@ from app.schemas.document import (
     DocumentCleanupRequest,
     DocumentCleanupResultOut,
     DocumentPreviewItem,
+    DocumentReprocessItemOut,
+    DocumentReprocessOut,
+    DocumentReprocessRequest,
     DocumentStatsOut,
     PdfDocumentOut,
     UploadResult,
     UploadResultItem,
 )
-from app.services.occurrence_service import get_plant_tz, ingest_pdf_file, parse_filter_datetime
+from app.services.occurrence_service import (
+    get_plant_tz,
+    ingest_pdf_file,
+    parse_filter_datetime,
+    reprocess_documents,
+    reprocess_pdf_document,
+)
 from app.services.webhook_service import trigger_webhooks
 
 router = APIRouter()
@@ -500,6 +509,33 @@ async def execute_document_cleanup(
     )
 
 
+@router.post("/reprocess", response_model=DocumentReprocessOut)
+async def reprocess_documents_endpoint(
+    req: DocumentReprocessRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_admin),
+):
+    if not req.all_documents and req.document_ids is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Informe 'document_ids' ou 'all_documents=true' para reprocessamento.",
+        )
+    summary = await reprocess_documents(
+        db,
+        document_ids=req.document_ids,
+        all_documents=req.all_documents,
+    )
+    return DocumentReprocessOut(
+        total_requested=summary["total_requested"],
+        reprocessed_count=summary["reprocessed_count"],
+        skipped_missing_count=summary["skipped_missing_count"],
+        error_count=summary["error_count"],
+        total_created=summary["total_created"],
+        total_updated=summary["total_updated"],
+        items=[DocumentReprocessItemOut(**it) for it in summary["items"]],
+    )
+
+
 @router.get("", response_model=PaginatedResponse[PdfDocumentOut])
 async def list_documents(
     limit: int = Query(200, ge=1, le=500),
@@ -614,6 +650,21 @@ async def get_document_file(
         filename=doc.filename,
         headers={"Content-Disposition": f'inline; filename="{doc.filename}"'},
     )
+
+
+@router.post("/{document_id}/reprocess", response_model=DocumentReprocessItemOut)
+async def reprocess_single_document_endpoint(
+    document_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_admin),
+):
+    res = await db.execute(select(PdfDocument).where(PdfDocument.id == document_id))
+    doc = res.scalar_one_or_none()
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Documento não encontrado")
+
+    result = await reprocess_pdf_document(db, doc)
+    return DocumentReprocessItemOut(**result)
 
 
 @router.delete("/{document_id}")

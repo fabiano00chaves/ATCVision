@@ -94,6 +94,33 @@ export interface DocumentCleanupResult {
   message: string
 }
 
+export interface DocumentReprocessRequest {
+  document_ids?: string[]
+  all_documents?: boolean
+}
+
+export type DocumentReprocessStatus = 'reprocessed' | 'missing_file' | 'error'
+
+export interface DocumentReprocessItem {
+  document_id: string
+  filename: string
+  status: DocumentReprocessStatus
+  occurrences_extracted: number
+  created_count: number
+  updated_count: number
+  message?: string | null
+}
+
+export interface DocumentReprocessResult {
+  total_requested: number
+  reprocessed_count: number
+  skipped_missing_count: number
+  error_count: number
+  total_created: number
+  total_updated: number
+  items: DocumentReprocessItem[]
+}
+
 export interface UploadResultItem {
   filename: string
   status: 'created' | 'duplicate' | 'error'

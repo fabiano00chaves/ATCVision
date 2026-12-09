@@ -172,6 +172,435 @@ async def get_system_settings(db: AsyncSession) -> Dict[str, Any]:
     }
 
 
+def _confirmation_dedup_key(c_obj: Any) -> Tuple[Any, ...]:
+    return (
+        getattr(c_obj, "data_execucao", None),
+        getattr(c_obj, "hora_execucao", None),
+        (getattr(c_obj, "centro_trabalho", None) or "").strip(),
+        (getattr(c_obj, "matricula", None) or "").strip(),
+        (getattr(c_obj, "nome_executante", None) or "").strip(),
+        int(getattr(c_obj, "duracao_min", 0) or 0),
+    )
+
+
+async def _find_existing_occurrence(
+    db: AsyncSession,
+    parsed_occ: ParsedOccurrence,
+) -> Optional[Occurrence]:
+    key = parsed_occ.unique_sap_key
+    if not key:
+        return None
+
+    occ_res = await db.execute(
+        select(Occurrence)
+        .options(selectinload(Occurrence.confirmations), selectinload(Occurrence.mappings))
+        .where(Occurrence.unique_sap_key == key)
+    )
+    existing_occ = occ_res.scalar_one_or_none()
+
+    # Fallback 1: consolidate Nota-only <-> Ordem-backed record via shared numero_nota
+    if existing_occ is None and parsed_occ.numero_nota:
+        nota_res = await db.execute(
+            select(Occurrence)
+            .options(selectinload(Occurrence.confirmations), selectinload(Occurrence.mappings))
+            .where(Occurrence.numero_nota == parsed_occ.numero_nota)
+        )
+        for cand in nota_res.scalars().all():
+            if (
+                cand.numero_ordem is None
+                or parsed_occ.numero_ordem is None
+                or cand.numero_ordem == parsed_occ.numero_ordem
+            ):
+                return cand
+
+    # Fallback 2: match by numero_ordem when existing record had numero_nota=None (or vice versa)
+    if existing_occ is None and parsed_occ.numero_ordem:
+        ord_res = await db.execute(
+            select(Occurrence)
+            .options(selectinload(Occurrence.confirmations), selectinload(Occurrence.mappings))
+            .where(Occurrence.numero_ordem == parsed_occ.numero_ordem)
+        )
+        for cand in ord_res.scalars().all():
+            if (
+                cand.numero_nota is None
+                or parsed_occ.numero_nota is None
+                or cand.numero_nota == parsed_occ.numero_nota
+            ):
+                return cand
+
+    return existing_occ
+
+
+async def _upsert_parsed_occurrence(
+    db: AsyncSession,
+    pdf_doc: PdfDocument,
+    parsed_occ: ParsedOccurrence,
+    fl_items_to_learn: List[Dict[str, Any]],
+    *,
+    replace_sap_fields: bool = False,
+) -> Tuple[int, int]:
+    """Creates or updates one Occurrence + confirmations + PDF mapping.
+    Returns (created_inc, updated_inc). Always preserves ATC human fields/comments/manual jump clearance.
+    """
+    key = parsed_occ.unique_sap_key
+    if not key:
+        return 0, 0
+
+    existing_occ = await _find_existing_occurrence(db, parsed_occ)
+
+    if existing_occ:
+        other_count = 0
+        if replace_sap_fields:
+            other_res = await db.execute(
+                select(func.count(OccurrencePdfMapping.id)).where(
+                    OccurrencePdfMapping.occurrence_id == existing_occ.id,
+                    OccurrencePdfMapping.pdf_document_id != pdf_doc.id,
+                )
+            )
+            other_count = int(other_res.scalar() or 0)
+        sole_source_refresh = replace_sap_fields and other_count == 0
+
+        # Upgrade Nota-only key -> Ordem key cleanly without duplicating occurrences
+        if parsed_occ.numero_ordem and (
+            existing_occ.numero_ordem is None or existing_occ.unique_sap_key.startswith("N")
+        ):
+            existing_occ.unique_sap_key = key
+
+        existing_occ.tipo_ocorrencia = parsed_occ.tipo_ocorrencia
+
+        if sole_source_refresh:
+            existing_occ.numero_nota = parsed_occ.numero_nota
+            existing_occ.numero_ordem = parsed_occ.numero_ordem
+            existing_occ.titulo = parsed_occ.titulo or "(sem título)"
+            existing_occ.status_ordem = parsed_occ.status_ordem
+            existing_occ.prioridade_sap = parsed_occ.prioridade_sap
+            existing_occ.tipo_ordem_sap = parsed_occ.tipo_ordem_sap
+            existing_occ.data_abertura = parsed_occ.data_abertura
+            existing_occ.hora_abertura = parsed_occ.hora_abertura
+            existing_occ.abertura_timestamp = parsed_occ.abertura_timestamp
+            existing_occ.turno = parsed_occ.turno
+            existing_occ.grupo_planejamento = parsed_occ.grupo_planejamento
+            existing_occ.reportado_por_id = parsed_occ.reportado_por_id
+            existing_occ.reportado_por_nome = parsed_occ.reportado_por_nome
+            existing_occ.especialidade = parsed_occ.especialidade or "OUTRA"
+            existing_occ.posicao_funcional = parsed_occ.posicao_funcional
+            existing_occ.arvore_planta = parsed_occ.arvore_planta
+            existing_occ.descricao_posicao_funcional = parsed_occ.descricao_posicao_funcional
+            existing_occ.descricao_curta_objeto = parsed_occ.descricao_curta_objeto
+            existing_occ.equipamento_codigo = parsed_occ.equipamento_codigo
+            existing_occ.equipamento_descricao = parsed_occ.equipamento_descricao
+            existing_occ.descricao_longa_notificacao = parsed_occ.descricao_longa_notificacao
+            existing_occ.descricao_longa_ordem = parsed_occ.descricao_longa_ordem
+            existing_occ.texto_confirmacao = parsed_occ.texto_confirmacao
+            existing_occ.defeito = parsed_occ.defeito
+            existing_occ.causa = parsed_occ.causa
+            existing_occ.observacoes_objeto = parsed_occ.observacoes_objeto
+            existing_occ.inicio_avaria = parsed_occ.inicio_avaria
+            existing_occ.fim_avaria = parsed_occ.fim_avaria
+            existing_occ.duracao_avaria_min = parsed_occ.duracao_avaria_min
+            existing_occ.teve_pane = bool(parsed_occ.teve_pane)
+            existing_occ.duracao_pane_min = float(parsed_occ.duracao_pane_min or 0.0)
+            existing_occ.tem_jump_force = bool(parsed_occ.tem_jump_force)
+            existing_occ.jump_origem = parsed_occ.jump_origem
+            existing_occ.detalhe_jump_tarefas = parsed_occ.detalhe_jump_tarefas
+            # Preserve manual ATC jump clearance (jump_retirado_em or manual RETIRADO)
+            if existing_occ.jump_retirado_em is not None or existing_occ.jump_status == "RETIRADO":
+                existing_occ.jump_status = "RETIRADO"
+            else:
+                existing_occ.jump_status = parsed_occ.jump_status
+            existing_occ.operacoes = list(parsed_occ.operacoes or [])
+            existing_occ.objetos = list(parsed_occ.objetos or [])
+
+            await db.execute(
+                delete(OccurrenceConfirmation).where(OccurrenceConfirmation.occurrence_id == existing_occ.id)
+            )
+            merged_conf_rows: list[Any] = []
+            for conf in parsed_occ.confirmations:
+                new_c = OccurrenceConfirmation(
+                    occurrence_id=existing_occ.id,
+                    data_execucao=conf.data_execucao,
+                    hora_execucao=conf.hora_execucao,
+                    centro_trabalho=conf.centro_trabalho,
+                    matricula=conf.matricula,
+                    nome_executante=conf.nome_executante,
+                    duracao_min=conf.duracao_min,
+                )
+                db.add(new_c)
+                merged_conf_rows.append(new_c)
+
+            existing_occ.hh_total_minutos = int(parsed_occ.hh_total_minutos or 0)
+            existing_occ.quantidade_executantes = int(parsed_occ.quantidade_executantes or 0)
+            conf_min, conf_max = compute_confirmation_bounds(
+                merged_conf_rows,
+                existing_occ.texto_confirmacao,
+            )
+            existing_occ.primeira_confirmacao_em = conf_min
+            existing_occ.ultima_confirmacao_em = conf_max
+        else:
+            existing_occ.numero_nota = parsed_occ.numero_nota or existing_occ.numero_nota
+            existing_occ.numero_ordem = parsed_occ.numero_ordem or existing_occ.numero_ordem
+            if parsed_occ.titulo and parsed_occ.titulo != "(sem título)":
+                existing_occ.titulo = parsed_occ.titulo
+            elif not existing_occ.titulo:
+                existing_occ.titulo = parsed_occ.titulo
+            existing_occ.status_ordem = parsed_occ.status_ordem or existing_occ.status_ordem
+            existing_occ.prioridade_sap = parsed_occ.prioridade_sap or existing_occ.prioridade_sap
+            existing_occ.tipo_ordem_sap = parsed_occ.tipo_ordem_sap or existing_occ.tipo_ordem_sap
+            existing_occ.data_abertura = parsed_occ.data_abertura or existing_occ.data_abertura
+            existing_occ.hora_abertura = parsed_occ.hora_abertura or existing_occ.hora_abertura
+            existing_occ.abertura_timestamp = parsed_occ.abertura_timestamp or existing_occ.abertura_timestamp
+            existing_occ.turno = parsed_occ.turno or existing_occ.turno
+            existing_occ.grupo_planejamento = parsed_occ.grupo_planejamento or existing_occ.grupo_planejamento
+            existing_occ.reportado_por_id = parsed_occ.reportado_por_id or existing_occ.reportado_por_id
+            existing_occ.reportado_por_nome = parsed_occ.reportado_por_nome or existing_occ.reportado_por_nome
+            if parsed_occ.especialidade and (parsed_occ.especialidade != "OUTRA" or not existing_occ.especialidade):
+                existing_occ.especialidade = parsed_occ.especialidade
+            existing_occ.posicao_funcional = parsed_occ.posicao_funcional or existing_occ.posicao_funcional
+            existing_occ.arvore_planta = parsed_occ.arvore_planta or existing_occ.arvore_planta
+            existing_occ.descricao_posicao_funcional = (
+                parsed_occ.descricao_posicao_funcional or existing_occ.descricao_posicao_funcional
+            )
+            existing_occ.descricao_curta_objeto = (
+                parsed_occ.descricao_curta_objeto or existing_occ.descricao_curta_objeto
+            )
+            existing_occ.equipamento_codigo = parsed_occ.equipamento_codigo or existing_occ.equipamento_codigo
+            existing_occ.equipamento_descricao = (
+                parsed_occ.equipamento_descricao or existing_occ.equipamento_descricao
+            )
+            existing_occ.descricao_longa_notificacao = (
+                parsed_occ.descricao_longa_notificacao or existing_occ.descricao_longa_notificacao
+            )
+            existing_occ.descricao_longa_ordem = (
+                parsed_occ.descricao_longa_ordem or existing_occ.descricao_longa_ordem
+            )
+            if parsed_occ.texto_confirmacao:
+                if (
+                    not existing_occ.texto_confirmacao
+                    or existing_occ.texto_confirmacao in parsed_occ.texto_confirmacao
+                ):
+                    existing_occ.texto_confirmacao = parsed_occ.texto_confirmacao
+                elif parsed_occ.texto_confirmacao not in existing_occ.texto_confirmacao:
+                    existing_occ.texto_confirmacao = (
+                        f"{existing_occ.texto_confirmacao}\n{parsed_occ.texto_confirmacao}"
+                    )
+            existing_occ.defeito = parsed_occ.defeito or existing_occ.defeito
+            existing_occ.causa = parsed_occ.causa or existing_occ.causa
+            if replace_sap_fields:
+                existing_occ.observacoes_objeto = parsed_occ.observacoes_objeto
+            else:
+                existing_occ.observacoes_objeto = parsed_occ.observacoes_objeto or existing_occ.observacoes_objeto
+            existing_occ.inicio_avaria = parsed_occ.inicio_avaria or existing_occ.inicio_avaria
+            existing_occ.fim_avaria = parsed_occ.fim_avaria or existing_occ.fim_avaria
+            if parsed_occ.duracao_avaria_min is not None:
+                existing_occ.duracao_avaria_min = parsed_occ.duracao_avaria_min
+            if parsed_occ.teve_pane is not None:
+                existing_occ.teve_pane = bool(existing_occ.teve_pane or parsed_occ.teve_pane)
+            if parsed_occ.duracao_pane_min is not None:
+                existing_occ.duracao_pane_min = max(existing_occ.duracao_pane_min or 0.0, parsed_occ.duracao_pane_min)
+            if parsed_occ.tem_jump_force is not None:
+                existing_occ.tem_jump_force = bool(existing_occ.tem_jump_force or parsed_occ.tem_jump_force)
+            existing_occ.jump_origem = parsed_occ.jump_origem or existing_occ.jump_origem
+            existing_occ.detalhe_jump_tarefas = (
+                parsed_occ.detalhe_jump_tarefas or existing_occ.detalhe_jump_tarefas
+            )
+            if (
+                parsed_occ.jump_status
+                and existing_occ.jump_retirado_em is None
+                and (existing_occ.jump_status is None or existing_occ.jump_status == "PENDENTE")
+            ):
+                existing_occ.jump_status = parsed_occ.jump_status
+
+            if parsed_occ.operacoes:
+                merged_ops: list[dict[str, str]] = list(existing_occ.operacoes or [])
+                seen_op_nums = {str(op.get("numero") or ""): idx for idx, op in enumerate(merged_ops)}
+                for op in parsed_occ.operacoes:
+                    num = str(op.get("numero") or "")
+                    if num and num in seen_op_nums:
+                        merged_ops[seen_op_nums[num]] = op
+                    elif op not in merged_ops:
+                        seen_op_nums[num] = len(merged_ops)
+                        merged_ops.append(op)
+                existing_occ.operacoes = merged_ops
+            if parsed_occ.objetos:
+                merged_objs: list[dict[str, Any]] = list(existing_occ.objetos or [])
+                seen_obj_keys = {
+                    (o_it.get("posicao_funcional"), o_it.get("equipamento"), o_it.get("descricao"))
+                    for o_it in merged_objs
+                }
+                for o_it in parsed_occ.objetos:
+                    o_key = (o_it.get("posicao_funcional"), o_it.get("equipamento"), o_it.get("descricao"))
+                    if o_key not in seen_obj_keys:
+                        seen_obj_keys.add(o_key)
+                        merged_objs.append(o_it)
+                existing_occ.objetos = merged_objs
+
+            merged_conf_rows = list(existing_occ.confirmations or [])
+            if parsed_occ.confirmations:
+                existing_by_key = {_confirmation_dedup_key(c_obj): c_obj for c_obj in merged_conf_rows}
+                added_new = False
+                for conf in parsed_occ.confirmations:
+                    ck = _confirmation_dedup_key(conf)
+                    if ck not in existing_by_key:
+                        new_c = OccurrenceConfirmation(
+                            occurrence_id=existing_occ.id,
+                            data_execucao=conf.data_execucao,
+                            hora_execucao=conf.hora_execucao,
+                            centro_trabalho=conf.centro_trabalho,
+                            matricula=conf.matricula,
+                            nome_executante=conf.nome_executante,
+                            duracao_min=conf.duracao_min,
+                        )
+                        db.add(new_c)
+                        merged_conf_rows.append(new_c)
+                        existing_by_key[ck] = new_c
+                        added_new = True
+                if added_new or existing_occ.hh_total_minutos == 0:
+                    existing_occ.hh_total_minutos = sum(
+                        int(getattr(c, "duracao_min", 0) or 0) for c in merged_conf_rows
+                    )
+                    exec_people = {
+                        (getattr(c, "matricula", None) or getattr(c, "nome_executante", None) or "?")
+                        for c in merged_conf_rows
+                    }
+                    existing_occ.quantidade_executantes = len(exec_people) if merged_conf_rows else 0
+            elif parsed_occ.hh_total_minutos is not None:
+                existing_occ.hh_total_minutos = max(existing_occ.hh_total_minutos or 0, parsed_occ.hh_total_minutos)
+            if parsed_occ.quantidade_executantes is not None and not merged_conf_rows:
+                existing_occ.quantidade_executantes = max(
+                    existing_occ.quantidade_executantes or 0, parsed_occ.quantidade_executantes
+                )
+
+            conf_min, conf_max = compute_confirmation_bounds(
+                merged_conf_rows,
+                existing_occ.texto_confirmacao,
+            )
+            if conf_min is not None:
+                if existing_occ.primeira_confirmacao_em is None or conf_min < existing_occ.primeira_confirmacao_em:
+                    existing_occ.primeira_confirmacao_em = conf_min
+            if conf_max is not None:
+                if existing_occ.ultima_confirmacao_em is None or conf_max > existing_occ.ultima_confirmacao_em:
+                    existing_occ.ultima_confirmacao_em = conf_max
+
+        existing_occ.search_text = build_search_text(existing_occ, merged_conf_rows)
+
+        db.add(
+            OccurrencePdfMapping(
+                occurrence_id=existing_occ.id,
+                pdf_document_id=pdf_doc.id,
+                start_page=parsed_occ.start_page,
+                end_page=parsed_occ.end_page,
+                field_bboxes=parsed_occ.field_bboxes,
+            )
+        )
+        if existing_occ.posicao_funcional:
+            fl_items_to_learn.append({
+                "code": existing_occ.posicao_funcional,
+                "description": existing_occ.descricao_posicao_funcional or existing_occ.descricao_curta_objeto,
+                "arvore_planta": existing_occ.arvore_planta,
+            })
+        return 0, 1
+
+    search_txt = build_search_text(parsed_occ)
+    conf_min, conf_max = compute_confirmation_bounds(
+        parsed_occ.confirmations,
+        parsed_occ.texto_confirmacao,
+    )
+    new_occ = Occurrence(
+        unique_sap_key=key,
+        tipo_ocorrencia=parsed_occ.tipo_ocorrencia,
+        numero_nota=parsed_occ.numero_nota,
+        numero_ordem=parsed_occ.numero_ordem,
+        titulo=parsed_occ.titulo,
+        status_ordem=parsed_occ.status_ordem,
+        prioridade_sap=parsed_occ.prioridade_sap,
+        tipo_ordem_sap=parsed_occ.tipo_ordem_sap,
+        data_abertura=parsed_occ.data_abertura,
+        hora_abertura=parsed_occ.hora_abertura,
+        abertura_timestamp=parsed_occ.abertura_timestamp,
+        turno=parsed_occ.turno,
+        grupo_planejamento=parsed_occ.grupo_planejamento,
+        reportado_por_id=parsed_occ.reportado_por_id,
+        reportado_por_nome=parsed_occ.reportado_por_nome,
+        especialidade=parsed_occ.especialidade,
+        posicao_funcional=parsed_occ.posicao_funcional,
+        arvore_planta=parsed_occ.arvore_planta,
+        descricao_posicao_funcional=parsed_occ.descricao_posicao_funcional,
+        descricao_curta_objeto=parsed_occ.descricao_curta_objeto,
+        equipamento_codigo=parsed_occ.equipamento_codigo,
+        equipamento_descricao=parsed_occ.equipamento_descricao,
+        descricao_longa_notificacao=parsed_occ.descricao_longa_notificacao,
+        descricao_longa_ordem=parsed_occ.descricao_longa_ordem,
+        texto_confirmacao=parsed_occ.texto_confirmacao,
+        defeito=parsed_occ.defeito,
+        causa=parsed_occ.causa,
+        observacoes_objeto=parsed_occ.observacoes_objeto,
+        inicio_avaria=parsed_occ.inicio_avaria,
+        fim_avaria=parsed_occ.fim_avaria,
+        duracao_avaria_min=parsed_occ.duracao_avaria_min,
+        teve_pane=parsed_occ.teve_pane,
+        duracao_pane_min=parsed_occ.duracao_pane_min,
+        tem_jump_force=parsed_occ.tem_jump_force,
+        jump_origem=parsed_occ.jump_origem,
+        detalhe_jump_tarefas=parsed_occ.detalhe_jump_tarefas,
+        jump_status=parsed_occ.jump_status or ("PENDENTE" if parsed_occ.tem_jump_force else None),
+        hh_total_minutos=parsed_occ.hh_total_minutos,
+        quantidade_executantes=parsed_occ.quantidade_executantes,
+        primeira_confirmacao_em=conf_min,
+        ultima_confirmacao_em=conf_max,
+        operacoes=parsed_occ.operacoes,
+        objetos=parsed_occ.objetos,
+        flag_analisar=False,
+        flag_relevante=False,
+        flag_destaque_reuniao=False,
+        status_atc="NOVO",
+        prioridade_atc=None,
+        tags_customizadas=[],
+        search_text=search_txt,
+    )
+    db.add(new_occ)
+    await db.flush()
+
+    for conf in parsed_occ.confirmations:
+        db.add(
+            OccurrenceConfirmation(
+                occurrence_id=new_occ.id,
+                data_execucao=conf.data_execucao,
+                hora_execucao=conf.hora_execucao,
+                centro_trabalho=conf.centro_trabalho,
+                matricula=conf.matricula,
+                nome_executante=conf.nome_executante,
+                duracao_min=conf.duracao_min,
+            )
+        )
+
+    db.add(
+        OccurrencePdfMapping(
+            occurrence_id=new_occ.id,
+            pdf_document_id=pdf_doc.id,
+            start_page=parsed_occ.start_page,
+            end_page=parsed_occ.end_page,
+            field_bboxes=parsed_occ.field_bboxes,
+        )
+    )
+    if parsed_occ.posicao_funcional:
+        fl_items_to_learn.append({
+            "code": parsed_occ.posicao_funcional,
+            "description": parsed_occ.descricao_posicao_funcional or parsed_occ.descricao_curta_objeto,
+            "arvore_planta": parsed_occ.arvore_planta,
+        })
+    return 1, 0
+
+
+async def _learn_locations_safe(db: AsyncSession, fl_items_to_learn: List[Dict[str, Any]]) -> None:
+    if not fl_items_to_learn:
+        return
+    try:
+        from app.services.functional_location_service import learn_functional_locations_batch
+        await learn_functional_locations_batch(db, fl_items_to_learn)
+    except Exception as exc:
+        log.warning("Failed to learn functional locations during ingestion: %s", exc)
+
+
 async def ingest_pdf_file(
     db: AsyncSession,
     file_path: Path,
@@ -196,7 +625,6 @@ async def ingest_pdf_file(
 
     # Destination storage paths
     settings.STORAGE_DIR.mkdir(parents=True, exist_ok=True)
-    doc_id = str(Path(file_path).stem)
     stored_pdf_name = f"{file_hash[:16]}_{original_filename}"
     target_storage = settings.STORAGE_DIR / stored_pdf_name
     ocr_storage = settings.STORAGE_DIR / f"ocr_{stored_pdf_name}"
@@ -254,293 +682,13 @@ async def ingest_pdf_file(
         fl_items_to_learn: List[Dict[str, Any]] = []
 
         for parsed_occ in extraction.occurrences:
-            key = parsed_occ.unique_sap_key
-            if not key:
-                continue
-
-            occ_res = await db.execute(
-                select(Occurrence)
-                .options(selectinload(Occurrence.confirmations), selectinload(Occurrence.mappings))
-                .where(Occurrence.unique_sap_key == key)
+            c_inc, u_inc = await _upsert_parsed_occurrence(
+                db, pdf_doc, parsed_occ, fl_items_to_learn, replace_sap_fields=False
             )
-            existing_occ = occ_res.scalar_one_or_none()
-            # Consolidate Nota-only -> Ordem-backed record (or vice versa) via shared numero_nota
-            if existing_occ is None and parsed_occ.numero_nota:
-                nota_res = await db.execute(
-                    select(Occurrence)
-                    .options(selectinload(Occurrence.confirmations), selectinload(Occurrence.mappings))
-                    .where(Occurrence.numero_nota == parsed_occ.numero_nota)
-                )
-                for cand in nota_res.scalars().all():
-                    if cand.numero_ordem is None or parsed_occ.numero_ordem is None or cand.numero_ordem == parsed_occ.numero_ordem:
-                        existing_occ = cand
-                        break
+            created_count += c_inc
+            updated_count += u_inc
 
-            if existing_occ:
-                # Update SAP fields only - PRESERVE ATC FLAGS, STATUS, PRIORIDADE, TAGS, COMMENTS
-                if parsed_occ.numero_ordem and (existing_occ.numero_ordem is None or existing_occ.unique_sap_key.startswith("N")):
-                    existing_occ.unique_sap_key = parsed_occ.unique_sap_key
-                existing_occ.tipo_ocorrencia = parsed_occ.tipo_ocorrencia
-                existing_occ.numero_nota = parsed_occ.numero_nota or existing_occ.numero_nota
-                existing_occ.numero_ordem = parsed_occ.numero_ordem or existing_occ.numero_ordem
-                if parsed_occ.titulo and parsed_occ.titulo != "(sem título)":
-                    existing_occ.titulo = parsed_occ.titulo
-                elif not existing_occ.titulo:
-                    existing_occ.titulo = parsed_occ.titulo
-                existing_occ.status_ordem = parsed_occ.status_ordem or existing_occ.status_ordem
-                existing_occ.prioridade_sap = parsed_occ.prioridade_sap or existing_occ.prioridade_sap
-                existing_occ.tipo_ordem_sap = parsed_occ.tipo_ordem_sap or existing_occ.tipo_ordem_sap
-                existing_occ.data_abertura = parsed_occ.data_abertura or existing_occ.data_abertura
-                existing_occ.hora_abertura = parsed_occ.hora_abertura or existing_occ.hora_abertura
-                existing_occ.abertura_timestamp = parsed_occ.abertura_timestamp or existing_occ.abertura_timestamp
-                existing_occ.turno = parsed_occ.turno or existing_occ.turno
-                existing_occ.grupo_planejamento = parsed_occ.grupo_planejamento or existing_occ.grupo_planejamento
-                existing_occ.reportado_por_id = parsed_occ.reportado_por_id or existing_occ.reportado_por_id
-                existing_occ.reportado_por_nome = parsed_occ.reportado_por_nome or existing_occ.reportado_por_nome
-                if parsed_occ.especialidade and (parsed_occ.especialidade != "OUTRA" or not existing_occ.especialidade):
-                    existing_occ.especialidade = parsed_occ.especialidade
-                existing_occ.posicao_funcional = parsed_occ.posicao_funcional or existing_occ.posicao_funcional
-                existing_occ.arvore_planta = parsed_occ.arvore_planta or existing_occ.arvore_planta
-                existing_occ.descricao_posicao_funcional = (
-                    parsed_occ.descricao_posicao_funcional or existing_occ.descricao_posicao_funcional
-                )
-                existing_occ.descricao_curta_objeto = (
-                    parsed_occ.descricao_curta_objeto or existing_occ.descricao_curta_objeto
-                )
-                existing_occ.equipamento_codigo = parsed_occ.equipamento_codigo or existing_occ.equipamento_codigo
-                existing_occ.equipamento_descricao = (
-                    parsed_occ.equipamento_descricao or existing_occ.equipamento_descricao
-                )
-                existing_occ.descricao_longa_notificacao = (
-                    parsed_occ.descricao_longa_notificacao or existing_occ.descricao_longa_notificacao
-                )
-                existing_occ.descricao_longa_ordem = (
-                    parsed_occ.descricao_longa_ordem or existing_occ.descricao_longa_ordem
-                )
-                if parsed_occ.texto_confirmacao:
-                    if not existing_occ.texto_confirmacao or existing_occ.texto_confirmacao in parsed_occ.texto_confirmacao:
-                        existing_occ.texto_confirmacao = parsed_occ.texto_confirmacao
-                    elif parsed_occ.texto_confirmacao not in existing_occ.texto_confirmacao:
-                        existing_occ.texto_confirmacao = (
-                            f"{existing_occ.texto_confirmacao}\n{parsed_occ.texto_confirmacao}"
-                        )
-                existing_occ.defeito = parsed_occ.defeito or existing_occ.defeito
-                existing_occ.causa = parsed_occ.causa or existing_occ.causa
-                existing_occ.observacoes_objeto = parsed_occ.observacoes_objeto or existing_occ.observacoes_objeto
-                existing_occ.inicio_avaria = parsed_occ.inicio_avaria or existing_occ.inicio_avaria
-                existing_occ.fim_avaria = parsed_occ.fim_avaria or existing_occ.fim_avaria
-                if parsed_occ.duracao_avaria_min is not None:
-                    existing_occ.duracao_avaria_min = parsed_occ.duracao_avaria_min
-                if parsed_occ.teve_pane is not None:
-                    existing_occ.teve_pane = bool(existing_occ.teve_pane or parsed_occ.teve_pane)
-                if parsed_occ.duracao_pane_min is not None:
-                    existing_occ.duracao_pane_min = max(existing_occ.duracao_pane_min or 0.0, parsed_occ.duracao_pane_min)
-                if parsed_occ.tem_jump_force is not None:
-                    existing_occ.tem_jump_force = bool(existing_occ.tem_jump_force or parsed_occ.tem_jump_force)
-                existing_occ.jump_origem = parsed_occ.jump_origem or existing_occ.jump_origem
-                existing_occ.detalhe_jump_tarefas = (
-                    parsed_occ.detalhe_jump_tarefas or existing_occ.detalhe_jump_tarefas
-                )
-                if parsed_occ.jump_status and (existing_occ.jump_status is None or existing_occ.jump_status == "PENDENTE"):
-                    existing_occ.jump_status = parsed_occ.jump_status
-
-                # Merge/deduplicate operations & objects
-                if parsed_occ.operacoes:
-                    merged_ops: list[dict[str, str]] = list(existing_occ.operacoes or [])
-                    seen_op_nums = {str(op.get("numero") or ""): idx for idx, op in enumerate(merged_ops)}
-                    for op in parsed_occ.operacoes:
-                        num = str(op.get("numero") or "")
-                        if num and num in seen_op_nums:
-                            merged_ops[seen_op_nums[num]] = op
-                        elif op not in merged_ops:
-                            seen_op_nums[num] = len(merged_ops)
-                            merged_ops.append(op)
-                    existing_occ.operacoes = merged_ops
-                if parsed_occ.objetos:
-                    merged_objs: list[dict[str, Any]] = list(existing_occ.objetos or [])
-                    seen_obj_keys = {
-                        (o_it.get("posicao_funcional"), o_it.get("equipamento"), o_it.get("descricao"))
-                        for o_it in merged_objs
-                    }
-                    for o_it in parsed_occ.objetos:
-                        o_key = (o_it.get("posicao_funcional"), o_it.get("equipamento"), o_it.get("descricao"))
-                        if o_key not in seen_obj_keys:
-                            seen_obj_keys.add(o_key)
-                            merged_objs.append(o_it)
-                    existing_occ.objetos = merged_objs
-
-                # Merge & deduplicate confirmations across multi-PDF shift reports
-                def _conf_key(c_obj: Any) -> Tuple[Any, ...]:
-                    return (
-                        getattr(c_obj, "data_execucao", None),
-                        getattr(c_obj, "hora_execucao", None),
-                        (getattr(c_obj, "centro_trabalho", None) or "").strip(),
-                        (getattr(c_obj, "matricula", None) or "").strip(),
-                        (getattr(c_obj, "nome_executante", None) or "").strip(),
-                        int(getattr(c_obj, "duracao_min", 0) or 0),
-                    )
-
-                merged_conf_rows: list[Any] = list(existing_occ.confirmations or [])
-                if parsed_occ.confirmations:
-                    existing_by_key = {_conf_key(c_obj): c_obj for c_obj in merged_conf_rows}
-                    added_new = False
-                    for conf in parsed_occ.confirmations:
-                        ck = _conf_key(conf)
-                        if ck not in existing_by_key:
-                            new_c = OccurrenceConfirmation(
-                                occurrence_id=existing_occ.id,
-                                data_execucao=conf.data_execucao,
-                                hora_execucao=conf.hora_execucao,
-                                centro_trabalho=conf.centro_trabalho,
-                                matricula=conf.matricula,
-                                nome_executante=conf.nome_executante,
-                                duracao_min=conf.duracao_min,
-                            )
-                            db.add(new_c)
-                            merged_conf_rows.append(new_c)
-                            existing_by_key[ck] = new_c
-                            added_new = True
-                    if added_new or existing_occ.hh_total_minutos == 0:
-                        existing_occ.hh_total_minutos = sum(int(getattr(c, "duracao_min", 0) or 0) for c in merged_conf_rows)
-                        exec_people = {
-                            (getattr(c, "matricula", None) or getattr(c, "nome_executante", None) or "?")
-                            for c in merged_conf_rows
-                        }
-                        existing_occ.quantidade_executantes = len(exec_people) if merged_conf_rows else 0
-                elif parsed_occ.hh_total_minutos is not None:
-                    existing_occ.hh_total_minutos = max(existing_occ.hh_total_minutos or 0, parsed_occ.hh_total_minutos)
-                if parsed_occ.quantidade_executantes is not None and not merged_conf_rows:
-                    existing_occ.quantidade_executantes = max(
-                        existing_occ.quantidade_executantes or 0, parsed_occ.quantidade_executantes
-                    )
-
-                existing_occ.search_text = build_search_text(existing_occ, merged_conf_rows)
-
-                conf_min, conf_max = compute_confirmation_bounds(
-                    merged_conf_rows,
-                    existing_occ.texto_confirmacao,
-                )
-                if conf_min is not None:
-                    if existing_occ.primeira_confirmacao_em is None or conf_min < existing_occ.primeira_confirmacao_em:
-                        existing_occ.primeira_confirmacao_em = conf_min
-                if conf_max is not None:
-                    if existing_occ.ultima_confirmacao_em is None or conf_max > existing_occ.ultima_confirmacao_em:
-                        existing_occ.ultima_confirmacao_em = conf_max
-
-                # Add mapping for this PDF
-                mapping = OccurrencePdfMapping(
-                    occurrence_id=existing_occ.id,
-                    pdf_document_id=pdf_doc.id,
-                    start_page=parsed_occ.start_page,
-                    end_page=parsed_occ.end_page,
-                    field_bboxes=parsed_occ.field_bboxes,
-                )
-                db.add(mapping)
-                if existing_occ.posicao_funcional:
-                    fl_items_to_learn.append({
-                        "code": existing_occ.posicao_funcional,
-                        "description": existing_occ.descricao_posicao_funcional or existing_occ.descricao_curta_objeto,
-                        "arvore_planta": existing_occ.arvore_planta,
-                    })
-                updated_count += 1
-            else:
-                search_txt = build_search_text(parsed_occ)
-                # Create new occurrence
-                conf_min, conf_max = compute_confirmation_bounds(
-                    parsed_occ.confirmations,
-                    parsed_occ.texto_confirmacao,
-                )
-                new_occ = Occurrence(
-                    unique_sap_key=key,
-                    tipo_ocorrencia=parsed_occ.tipo_ocorrencia,
-                    numero_nota=parsed_occ.numero_nota,
-                    numero_ordem=parsed_occ.numero_ordem,
-                    titulo=parsed_occ.titulo,
-                    status_ordem=parsed_occ.status_ordem,
-                    prioridade_sap=parsed_occ.prioridade_sap,
-                    tipo_ordem_sap=parsed_occ.tipo_ordem_sap,
-                    data_abertura=parsed_occ.data_abertura,
-                    hora_abertura=parsed_occ.hora_abertura,
-                    abertura_timestamp=parsed_occ.abertura_timestamp,
-                    turno=parsed_occ.turno,
-                    grupo_planejamento=parsed_occ.grupo_planejamento,
-                    reportado_por_id=parsed_occ.reportado_por_id,
-                    reportado_por_nome=parsed_occ.reportado_por_nome,
-                    especialidade=parsed_occ.especialidade,
-                    posicao_funcional=parsed_occ.posicao_funcional,
-                    arvore_planta=parsed_occ.arvore_planta,
-                    descricao_posicao_funcional=parsed_occ.descricao_posicao_funcional,
-                    descricao_curta_objeto=parsed_occ.descricao_curta_objeto,
-                    equipamento_codigo=parsed_occ.equipamento_codigo,
-                    equipamento_descricao=parsed_occ.equipamento_descricao,
-                    descricao_longa_notificacao=parsed_occ.descricao_longa_notificacao,
-                    descricao_longa_ordem=parsed_occ.descricao_longa_ordem,
-                    texto_confirmacao=parsed_occ.texto_confirmacao,
-                    defeito=parsed_occ.defeito,
-                    causa=parsed_occ.causa,
-                    observacoes_objeto=parsed_occ.observacoes_objeto,
-                    inicio_avaria=parsed_occ.inicio_avaria,
-                    fim_avaria=parsed_occ.fim_avaria,
-                    duracao_avaria_min=parsed_occ.duracao_avaria_min,
-                    teve_pane=parsed_occ.teve_pane,
-                    duracao_pane_min=parsed_occ.duracao_pane_min,
-                    tem_jump_force=parsed_occ.tem_jump_force,
-                    jump_origem=parsed_occ.jump_origem,
-                    detalhe_jump_tarefas=parsed_occ.detalhe_jump_tarefas,
-                    jump_status=parsed_occ.jump_status or ("PENDENTE" if parsed_occ.tem_jump_force else None),
-                    hh_total_minutos=parsed_occ.hh_total_minutos,
-                    quantidade_executantes=parsed_occ.quantidade_executantes,
-                    primeira_confirmacao_em=conf_min,
-                    ultima_confirmacao_em=conf_max,
-                    operacoes=parsed_occ.operacoes,
-                    objetos=parsed_occ.objetos,
-                    flag_analisar=False,
-                    flag_relevante=False,
-                    flag_destaque_reuniao=False,
-                    status_atc="NOVO",
-                    prioridade_atc=None,
-                    tags_customizadas=[],
-                    search_text=search_txt,
-                )
-                db.add(new_occ)
-                await db.flush()
-
-                for conf in parsed_occ.confirmations:
-                    db.add(
-                        OccurrenceConfirmation(
-                            occurrence_id=new_occ.id,
-                            data_execucao=conf.data_execucao,
-                            hora_execucao=conf.hora_execucao,
-                            centro_trabalho=conf.centro_trabalho,
-                            matricula=conf.matricula,
-                            nome_executante=conf.nome_executante,
-                            duracao_min=conf.duracao_min,
-                        )
-                    )
-
-                mapping = OccurrencePdfMapping(
-                    occurrence_id=new_occ.id,
-                    pdf_document_id=pdf_doc.id,
-                    start_page=parsed_occ.start_page,
-                    end_page=parsed_occ.end_page,
-                    field_bboxes=parsed_occ.field_bboxes,
-                )
-                db.add(mapping)
-                created_count += 1
-                if parsed_occ.posicao_funcional:
-                    fl_items_to_learn.append({
-                        "code": parsed_occ.posicao_funcional,
-                        "description": parsed_occ.descricao_posicao_funcional or parsed_occ.descricao_curta_objeto,
-                        "arvore_planta": parsed_occ.arvore_planta,
-                    })
-
-        if fl_items_to_learn:
-            try:
-                from app.services.functional_location_service import learn_functional_locations_batch
-                await learn_functional_locations_batch(db, fl_items_to_learn)
-            except Exception as e:
-                log.warning("Failed to learn functional locations during ingestion: %s", e)
-
+        await _learn_locations_safe(db, fl_items_to_learn)
         await db.commit()
         await db.refresh(pdf_doc)
         return pdf_doc, created_count, updated_count, "created"
@@ -548,6 +696,180 @@ async def ingest_pdf_file(
         await db.rollback()
         _cleanup_partial_files()
         raise exc
+
+
+async def reprocess_pdf_document(
+    db: AsyncSession,
+    pdf_doc: PdfDocument,
+) -> Dict[str, Any]:
+    """Re-extracts SAP data & bounding boxes from an already ingested PdfDocument on disk.
+    Preserves all ATC human fields, comments, custom tags, and manual jump clearances.
+    Commits per document so batch failures stay isolated.
+    """
+    doc_id_str = str(pdf_doc.id)
+    doc_filename = str(pdf_doc.filename)
+    ocr_path = Path(pdf_doc.ocr_storage_path) if pdf_doc.ocr_storage_path else None
+    orig_path = Path(pdf_doc.storage_path) if pdf_doc.storage_path else None
+
+    has_ocr_file = bool(ocr_path and ocr_path.exists())
+    has_orig_file = bool(orig_path and orig_path.exists())
+
+    if not has_ocr_file and not has_orig_file:
+        return {
+            "document_id": doc_id_str,
+            "filename": doc_filename,
+            "status": "missing_file",
+            "occurrences_extracted": 0,
+            "created_count": 0,
+            "updated_count": 0,
+            "message": "Arquivo PDF não encontrado no disco (binário expurgado ou ausente).",
+        }
+
+    sys_settings = await get_system_settings(db)
+    ocr_enabled = sys_settings.get("ocr_enabled", True)
+    ocr_min_chars = sys_settings.get("ocr_min_chars_per_page", 40)
+    specialty_rules = sys_settings.get("specialty_rules")
+
+    try:
+        ocr_warnings: List[str] = []
+        ocr_applied = bool(pdf_doc.ocr_applied)
+
+        if has_ocr_file:
+            viewable_path = ocr_path  # type: ignore[assignment]
+        else:
+            viewable_path = orig_path  # type: ignore[assignment]
+            if ocr_enabled and not ocr_applied:
+                ocr_dst = orig_path.parent / f"ocr_{orig_path.name}"  # type: ignore[union-attr]
+                viewable_path, ran_ocr, ocr_warnings = ensure_text_layer(
+                    orig_path, ocr_dst, enabled=True, min_chars_per_page=ocr_min_chars  # type: ignore[arg-type]
+                )
+                if ran_ocr:
+                    ocr_applied = True
+                    pdf_doc.ocr_storage_path = str(viewable_path)
+
+        with fitz.open(viewable_path) as doc:
+            extraction = extract_from_document(doc, specialty_rules=specialty_rules)
+
+        pdf_doc.report_period_start = extraction.report_period_start
+        pdf_doc.report_period_end = extraction.report_period_end
+        pdf_doc.emitted_at = extraction.emitted_at
+        pdf_doc.page_count = extraction.page_count
+        pdf_doc.ocr_applied = ocr_applied
+        pdf_doc.parse_warnings = ocr_warnings + extraction.warnings
+        pdf_doc.page_sizes = extraction.page_sizes
+
+        # Replace only this document's old spatial/occurrence mappings before upserting
+        await db.execute(
+            delete(OccurrencePdfMapping).where(OccurrencePdfMapping.pdf_document_id == pdf_doc.id)
+        )
+        await db.flush()
+
+        created_count = 0
+        updated_count = 0
+        fl_items_to_learn: List[Dict[str, Any]] = []
+
+        for parsed_occ in extraction.occurrences:
+            c_inc, u_inc = await _upsert_parsed_occurrence(
+                db, pdf_doc, parsed_occ, fl_items_to_learn, replace_sap_fields=True
+            )
+            created_count += c_inc
+            updated_count += u_inc
+
+        await _learn_locations_safe(db, fl_items_to_learn)
+        await db.commit()
+        return {
+            "document_id": doc_id_str,
+            "filename": doc_filename,
+            "status": "reprocessed",
+            "occurrences_extracted": len(extraction.occurrences),
+            "created_count": created_count,
+            "updated_count": updated_count,
+            "message": None,
+        }
+    except Exception as exc:
+        await db.rollback()
+        log.exception("Failed to reprocess PDF document %s (%s)", doc_id_str, doc_filename)
+        return {
+            "document_id": doc_id_str,
+            "filename": doc_filename,
+            "status": "error",
+            "occurrences_extracted": 0,
+            "created_count": 0,
+            "updated_count": 0,
+            "message": str(exc),
+        }
+
+
+async def reprocess_documents(
+    db: AsyncSession,
+    *,
+    document_ids: Optional[List[str]] = None,
+    all_documents: bool = False,
+    filename_filter: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Reprocesses selected or all PdfDocuments in chronological order with per-document isolation."""
+    if document_ids is not None:
+        if len(document_ids) == 0:
+            return {
+                "total_requested": 0,
+                "reprocessed_count": 0,
+                "skipped_missing_count": 0,
+                "error_count": 0,
+                "total_created": 0,
+                "total_updated": 0,
+                "items": [],
+            }
+        stmt = select(PdfDocument).where(PdfDocument.id.in_(document_ids))
+    elif filename_filter:
+        stmt = select(PdfDocument).where(PdfDocument.filename.ilike(f"%{filename_filter}%"))
+    elif all_documents:
+        stmt = select(PdfDocument)
+    else:
+        return {
+            "total_requested": 0,
+            "reprocessed_count": 0,
+            "skipped_missing_count": 0,
+            "error_count": 0,
+            "total_created": 0,
+            "total_updated": 0,
+            "items": [],
+        }
+
+    stmt = stmt.order_by(PdfDocument.report_period_start.asc().nulls_last(), PdfDocument.created_at.asc())
+    res = await db.execute(select(PdfDocument.id).where(PdfDocument.id.in_(select(stmt.with_only_columns(PdfDocument.id).subquery().c.id))) if False else stmt)
+    doc_ids = [d.id for d in res.scalars().all()]
+
+    items: List[Dict[str, Any]] = []
+    reprocessed_count = 0
+    skipped_missing_count = 0
+    error_count = 0
+    total_created = 0
+    total_updated = 0
+
+    for did in doc_ids:
+        doc = await db.get(PdfDocument, did)
+        if not doc:
+            continue
+        item = await reprocess_pdf_document(db, doc)
+        items.append(item)
+        if item["status"] == "reprocessed":
+            reprocessed_count += 1
+        elif item["status"] == "missing_file":
+            skipped_missing_count += 1
+        else:
+            error_count += 1
+        total_created += int(item.get("created_count", 0))
+        total_updated += int(item.get("updated_count", 0))
+
+    return {
+        "total_requested": len(doc_ids),
+        "reprocessed_count": reprocessed_count,
+        "skipped_missing_count": skipped_missing_count,
+        "error_count": error_count,
+        "total_created": total_created,
+        "total_updated": total_updated,
+        "items": items,
+    }
 
 
 def parse_csv_param(val: Any) -> List[str]:

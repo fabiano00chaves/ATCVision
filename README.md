@@ -197,6 +197,9 @@ sudo docker compose exec -T backend alembic upgrade head
 # Ver status dos contêineres:
 sudo docker compose ps
 
+# Reprocessar PDFs armazenados no disco sem perder marcações ATC, comentários ou status de Jump:
+sudo docker compose exec -T backend python -m app.cli reprocess-pdfs --all
+
 # Visualizar logs em tempo real:
 sudo docker compose logs -f
 
