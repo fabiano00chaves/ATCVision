@@ -50,6 +50,24 @@ class DocumentStatsOut(BaseModel):
     total_occurrences: int
     oldest_report_date: Optional[datetime] = None
     newest_report_date: Optional[datetime] = None
+    original_storage_bytes: int = 0
+    ocr_storage_bytes: int = 0
+    total_with_binary_documents: int = 0
+    database_size_bytes: Optional[int] = None
+    disk_total_bytes: Optional[int] = None
+    disk_used_bytes: Optional[int] = None
+    disk_free_bytes: Optional[int] = None
+    disk_readable: bool = False
+    storage_quota_mb: Optional[int] = None
+    storage_warning_pct: int = 75
+    storage_critical_pct: int = 90
+    effective_capacity_bytes: Optional[int] = None
+    effective_used_bytes: int = 0
+    effective_free_bytes: Optional[int] = None
+    used_percent: Optional[float] = None
+    capacity_source: str = "unknown"  # configured_quota | host_disk | unknown
+    health_status: str = "unknown"    # ok | warning | critical | unknown
+    diagnostic_message: Optional[str] = None
 
 
 class DocumentCleanupRequest(BaseModel):
@@ -109,3 +127,32 @@ class DocumentReprocessOut(BaseModel):
     total_created: int
     total_updated: int
     items: List[DocumentReprocessItemOut]
+
+
+class DocumentCalendarDocItem(BaseModel):
+    id: str
+    filename: str
+    has_binary: bool
+    file_size_bytes: int = 0
+    occurrence_count: int = 0
+    page_count: int = 1
+    report_period_start: Optional[datetime] = None
+    emitted_at: Optional[datetime] = None
+
+
+class DocumentCalendarDayOut(BaseModel):
+    date: str
+    occurrence_count: int = 0
+    pdf_count: int = 0
+    pdf_with_binary_count: int = 0
+    pdf_purged_count: int = 0
+    status: str  # complete | records_without_pdf | pdf_without_records | empty
+    documents: List[DocumentCalendarDocItem] = []
+
+
+class DocumentCalendarOut(BaseModel):
+    year: int
+    today: str
+    available_years: List[int] = []
+    days: List[DocumentCalendarDayOut] = []
+    summary: Dict[str, int] = {}

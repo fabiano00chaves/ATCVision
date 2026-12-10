@@ -51,6 +51,9 @@ export interface PdfDocument {
   page_sizes: PageSize[]
 }
 
+export type StorageCapacitySource = 'configured_quota' | 'host_disk' | 'unknown'
+export type StorageHealthStatus = 'ok' | 'warning' | 'critical' | 'unknown'
+
 export interface DocumentStats {
   total_documents: number
   total_storage_bytes: number
@@ -58,6 +61,67 @@ export interface DocumentStats {
   total_occurrences: number
   oldest_report_date: string | null
   newest_report_date: string | null
+  original_storage_bytes?: number
+  ocr_storage_bytes?: number
+  total_with_binary_documents?: number
+  database_size_bytes?: number | null
+  disk_total_bytes?: number | null
+  disk_used_bytes?: number | null
+  disk_free_bytes?: number | null
+  disk_readable?: boolean
+  storage_quota_mb?: number | null
+  storage_warning_pct?: number
+  storage_critical_pct?: number
+  effective_capacity_bytes?: number | null
+  effective_used_bytes?: number
+  effective_free_bytes?: number | null
+  used_percent?: number | null
+  capacity_source?: StorageCapacitySource | string
+  health_status?: StorageHealthStatus | string
+  diagnostic_message?: string | null
+}
+
+export type DocumentCalendarDayStatus =
+  | 'complete'
+  | 'records_without_pdf'
+  | 'pdf_without_records'
+  | 'empty'
+
+export interface DocumentCalendarDocItem {
+  id: string
+  filename: string
+  has_binary: boolean
+  file_size_bytes: number
+  occurrence_count: number
+  page_count: number
+  report_period_start: string | null
+  emitted_at: string | null
+}
+
+export interface DocumentCalendarDay {
+  date: string
+  occurrence_count: number
+  pdf_count: number
+  pdf_with_binary_count: number
+  pdf_purged_count: number
+  status: DocumentCalendarDayStatus
+  documents: DocumentCalendarDocItem[]
+}
+
+export interface DocumentCalendarSummary {
+  days_complete: number
+  days_records_without_pdf: number
+  days_pdf_without_records: number
+  days_empty_to_today: number
+  total_days_in_year: number
+}
+
+export interface DocumentCalendarOut {
+  year: number
+  today: string
+  available_years: number[]
+  days: DocumentCalendarDay[]
+  summary: DocumentCalendarSummary
 }
 
 export interface DocumentCleanupRequest {
@@ -567,6 +631,9 @@ export interface Settings {
   ocr_min_chars_per_page: number
   bad_actor_default_days: number
   specialty_rules: { ELETRICA: string[]; MECANICA: string[] }
+  storage_quota_mb?: number | null
+  storage_warning_pct?: number
+  storage_critical_pct?: number
 }
 
 export interface Facets {

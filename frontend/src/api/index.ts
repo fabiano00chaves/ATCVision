@@ -10,6 +10,7 @@ import type {
   DocumentCleanupPreview,
   DocumentCleanupRequest,
   DocumentCleanupResult,
+  DocumentCalendarOut,
   DocumentReprocessItem,
   DocumentReprocessRequest,
   DocumentReprocessResult,
@@ -64,6 +65,8 @@ export const documentsApi = {
   get: (id: string) => request<PdfDocument>(`/documents/${id}`),
   fileUrl: (id: string) => `/api/v1/documents/${id}/file`,
   stats: () => request<DocumentStats>('/documents/stats'),
+  calendar: (year?: number) =>
+    request<DocumentCalendarOut>('/documents/calendar', { query: year ? { year } : undefined }),
   cleanupPreview: (req: DocumentCleanupRequest) =>
     request<DocumentCleanupPreview>('/documents/cleanup/preview', { method: 'POST', json: req }),
   cleanup: (req: DocumentCleanupRequest) =>

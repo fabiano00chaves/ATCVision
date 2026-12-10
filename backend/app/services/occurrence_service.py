@@ -166,11 +166,7 @@ def build_search_text(occ: Any, confirmations: Optional[Iterable[Any]] = None) -
 
 
 async def get_system_settings(db: AsyncSession) -> Dict[str, Any]:
-    res = await db.execute(select(SystemSetting).where(SystemSetting.key == "general"))
-    row = res.scalar_one_or_none()
-    if row and row.value:
-        return row.value
-    return {
+    defaults: Dict[str, Any] = {
         "daily_cutoff_start": settings.DAILY_CUTOFF_START,
         "daily_cutoff_end": settings.DAILY_CUTOFF_END,
         "default_home": settings.DEFAULT_HOME,
@@ -180,11 +176,19 @@ async def get_system_settings(db: AsyncSession) -> Dict[str, Any]:
         "ocr_enabled": settings.OCR_ENABLED,
         "ocr_min_chars_per_page": settings.OCR_MIN_CHARS_PER_PAGE,
         "bad_actor_default_days": settings.BAD_ACTOR_DEFAULT_DAYS,
+        "storage_quota_mb": None,
+        "storage_warning_pct": 75,
+        "storage_critical_pct": 90,
         "specialty_rules": {
             "ELETRICA": ["STGEET", "ELET", "AUTOM", "058/AT00"],
             "MECANICA": ["STGEMT", "MEC", "184/AT00", "068/AT00"],
         },
     }
+    res = await db.execute(select(SystemSetting).where(SystemSetting.key == "general"))
+    row = res.scalar_one_or_none()
+    if row and row.value:
+        return {**defaults, **row.value}
+    return defaults
 
 
 def _confirmation_dedup_key(c_obj: Any) -> Tuple[Any, ...]:
@@ -722,7 +726,7 @@ async def ingest_pdf_file(
         emitted_at=extraction.emitted_at,
         page_count=extraction.page_count,
         ocr_applied=ocr_applied,
-        ingestion_source=_clamp_str(source, 64) or "MANUAL",
+        ingestion_source=_clamp_str(source, 32) or "MANUAL",
         parse_warnings=all_warnings,
         page_sizes=extraction.page_sizes,
     )

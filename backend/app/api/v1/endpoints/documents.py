@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+import calendar
 import os
 import shutil
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional, Set
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
-from sqlalchemy import delete, desc, func, or_, select
+from sqlalchemy import delete, desc, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -17,6 +18,9 @@ from app.db.models import Occurrence, OccurrencePdfMapping, PdfDocument, User
 from app.db.session import get_db
 from app.schemas.common import PaginatedResponse
 from app.schemas.document import (
+    DocumentCalendarDayOut,
+    DocumentCalendarDocItem,
+    DocumentCalendarOut,
     DocumentCleanupPreviewOut,
     DocumentCleanupRequest,
     DocumentCleanupResultOut,
@@ -31,8 +35,10 @@ from app.schemas.document import (
 )
 from app.services.occurrence_service import (
     get_plant_tz,
+    get_system_settings,
     ingest_pdf_file,
     parse_filter_datetime,
+    plant_now_naive,
     reprocess_documents,
     reprocess_pdf_document,
 )
@@ -41,17 +47,72 @@ from app.services.webhook_service import trigger_webhooks
 router = APIRouter()
 
 
-def get_doc_file_info(doc: PdfDocument) -> tuple[bool, int]:
+def get_doc_file_breakdown(doc: PdfDocument) -> tuple[bool, int, int]:
+    """Returns (has_binary, original_bytes, ocr_bytes) without double-counting identical paths."""
     has_binary = False
-    size = 0
-    for p in (doc.storage_path, doc.ocr_storage_path):
-        if p and os.path.exists(p):
-            has_binary = True
-            try:
-                size += os.path.getsize(p)
-            except OSError:
-                pass
-    return has_binary, size
+    orig_size = 0
+    ocr_size = 0
+
+    orig_norm: Optional[str] = None
+    if doc.storage_path and os.path.exists(doc.storage_path):
+        has_binary = True
+        try:
+            orig_size = os.path.getsize(doc.storage_path)
+            orig_norm = os.path.abspath(doc.storage_path)
+        except OSError:
+            pass
+
+    if doc.ocr_storage_path and os.path.exists(doc.ocr_storage_path):
+        has_binary = True
+        try:
+            ocr_norm = os.path.abspath(doc.ocr_storage_path)
+            if orig_norm is None or ocr_norm != orig_norm:
+                ocr_size = os.path.getsize(doc.ocr_storage_path)
+        except OSError:
+            pass
+
+    return has_binary, orig_size, ocr_size
+
+
+def get_doc_file_info(doc: PdfDocument) -> tuple[bool, int]:
+    has_binary, orig_size, ocr_size = get_doc_file_breakdown(doc)
+    return has_binary, orig_size + ocr_size
+
+
+async def _measure_database_size_bytes(db: AsyncSession) -> Optional[int]:
+    db_url = str(settings.DATABASE_URL or "")
+    if db_url.startswith("sqlite"):
+        if ":memory:" in db_url:
+            return None
+        path_part = db_url.split(":///", 1)[1] if ":///" in db_url else ""
+        path_part = path_part.split("?", 1)[0]
+        if not path_part:
+            return None
+        total = 0
+        found = False
+        for candidate in (path_part, f"{path_part}-wal", f"{path_part}-shm"):
+            if os.path.exists(candidate):
+                found = True
+                try:
+                    total += os.path.getsize(candidate)
+                except OSError:
+                    pass
+        return total if found else None
+
+    try:
+        res = await db.execute(text("SELECT pg_database_size(current_database())"))
+        val = res.scalar()
+        return int(val) if val is not None else None
+    except Exception:
+        return None
+
+
+def _dt_to_plant_date(dt: Optional[datetime]) -> Optional[date]:
+    if dt is None:
+        return None
+    if getattr(dt, "tzinfo", None) is not None:
+        return dt.astimezone(get_plant_tz()).date()
+    return dt.date()
 
 
 def purge_doc_disk_files(doc: PdfDocument) -> int:
@@ -266,15 +327,19 @@ async def get_document_stats(
     docs = docs_res.scalars().all()
 
     total_docs = len(docs)
-    total_bytes = 0
+    original_bytes = 0
+    ocr_bytes = 0
+    with_binary_docs = 0
     purged_docs = 0
     oldest_date: Optional[datetime] = None
     newest_date: Optional[datetime] = None
 
     for d in docs:
-        has_bin, sz = get_doc_file_info(d)
+        has_bin, orig_sz, ocr_sz = get_doc_file_breakdown(d)
         if has_bin:
-            total_bytes += sz
+            with_binary_docs += 1
+            original_bytes += orig_sz
+            ocr_bytes += ocr_sz
         else:
             purged_docs += 1
 
@@ -286,8 +351,76 @@ async def get_document_stats(
             if newest_date is None or dt_cmp > newest_date:
                 newest_date = dt_cmp
 
+    total_bytes = original_bytes + ocr_bytes
+
     occ_cnt_res = await db.execute(select(func.count(Occurrence.id)))
     total_occs = occ_cnt_res.scalar() or 0
+
+    database_size_bytes = await _measure_database_size_bytes(db)
+
+    disk_total_bytes: Optional[int] = None
+    disk_used_bytes: Optional[int] = None
+    disk_free_bytes: Optional[int] = None
+    disk_readable = False
+    try:
+        probe_dir = settings.STORAGE_DIR if settings.STORAGE_DIR.exists() else settings.STORAGE_DIR.parent
+        du = shutil.disk_usage(probe_dir)
+        disk_total_bytes = int(du.total)
+        disk_used_bytes = int(du.used)
+        disk_free_bytes = int(du.free)
+        disk_readable = disk_total_bytes > 0
+    except Exception:
+        disk_total_bytes = None
+        disk_used_bytes = None
+        disk_free_bytes = None
+        disk_readable = False
+
+    sys_settings = await get_system_settings(db)
+    raw_quota = sys_settings.get("storage_quota_mb")
+    storage_quota_mb: Optional[int] = int(raw_quota) if (raw_quota is not None and int(raw_quota) > 0) else None
+    storage_warning_pct = int(sys_settings.get("storage_warning_pct") or 75)
+    storage_critical_pct = int(sys_settings.get("storage_critical_pct") or 90)
+
+    effective_capacity_bytes: Optional[int] = None
+    effective_used_bytes = total_bytes + (database_size_bytes or 0)
+    effective_free_bytes: Optional[int] = None
+    used_percent: Optional[float] = None
+    capacity_source = "unknown"
+    health_status = "unknown"
+    diagnostic_message: Optional[str] = None
+
+    if storage_quota_mb is not None:
+        effective_capacity_bytes = storage_quota_mb * 1024 * 1024
+        effective_used_bytes = total_bytes + (database_size_bytes or 0)
+        effective_free_bytes = max(0, effective_capacity_bytes - effective_used_bytes)
+        capacity_source = "configured_quota"
+    elif disk_readable and disk_total_bytes and disk_total_bytes > 0:
+        effective_capacity_bytes = disk_total_bytes
+        effective_used_bytes = disk_used_bytes or 0
+        effective_free_bytes = disk_free_bytes
+        capacity_source = "host_disk"
+
+    if effective_capacity_bytes and effective_capacity_bytes > 0:
+        used_percent = round(min(999.9, (effective_used_bytes / effective_capacity_bytes) * 100.0), 1)
+        if used_percent >= storage_critical_pct:
+            health_status = "critical"
+            diagnostic_message = (
+                f"Espaço crítico ({used_percent:.1f}% >= {storage_critical_pct}%): "
+                "recomenda-se executar a Limpeza Inteligente manual para expurgar binários PDF antigos."
+            )
+        elif used_percent >= storage_warning_pct:
+            health_status = "warning"
+            diagnostic_message = (
+                f"Atenção de armazenamento ({used_percent:.1f}% >= {storage_warning_pct}%): "
+                "avalie utilizar a Limpeza Inteligente manual para liberar espaço em disco."
+            )
+        else:
+            health_status = "ok"
+    else:
+        diagnostic_message = (
+            "Não foi possível ler o espaço livre em disco do servidor. "
+            "Configure uma cota diagnóstica (storage_quota_mb) em Configurações ou nesta tela para ativar alertas."
+        )
 
     return DocumentStatsOut(
         total_documents=total_docs,
@@ -296,6 +429,184 @@ async def get_document_stats(
         total_occurrences=total_occs,
         oldest_report_date=oldest_date,
         newest_report_date=newest_date,
+        original_storage_bytes=original_bytes,
+        ocr_storage_bytes=ocr_bytes,
+        total_with_binary_documents=with_binary_docs,
+        database_size_bytes=database_size_bytes,
+        disk_total_bytes=disk_total_bytes,
+        disk_used_bytes=disk_used_bytes,
+        disk_free_bytes=disk_free_bytes,
+        disk_readable=disk_readable,
+        storage_quota_mb=storage_quota_mb,
+        storage_warning_pct=storage_warning_pct,
+        storage_critical_pct=storage_critical_pct,
+        effective_capacity_bytes=effective_capacity_bytes,
+        effective_used_bytes=effective_used_bytes,
+        effective_free_bytes=effective_free_bytes,
+        used_percent=used_percent,
+        capacity_source=capacity_source,
+        health_status=health_status,
+        diagnostic_message=diagnostic_message,
+    )
+
+
+@router.get("/calendar", response_model=DocumentCalendarOut)
+async def get_documents_calendar(
+    year: Optional[int] = Query(None, ge=2000, le=2100),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Returns annual day-by-day coverage of occurrences and stored/purged PDFs (read-only diagnostic view)."""
+    sys_settings = await get_system_settings(db)
+    today_date = plant_now_naive(sys_settings.get("timezone")).date()
+    target_year = year or today_date.year
+
+    years_set: Set[int] = {today_date.year, target_year}
+
+    # 1. Occurrences -> map id -> date and count per date in target_year
+    occ_res = await db.execute(
+        select(Occurrence.id, Occurrence.data_abertura, Occurrence.abertura_timestamp)
+    )
+    occ_dates_by_id: Dict[str, date] = {}
+    occ_count_by_date: Dict[date, int] = {}
+    for occ_id, data_ab, ts_ab in occ_res.all():
+        d_val: Optional[date] = data_ab if data_ab is not None else _dt_to_plant_date(ts_ab)
+        if d_val is None:
+            continue
+        occ_dates_by_id[str(occ_id)] = d_val
+        years_set.add(d_val.year)
+        if d_val.year == target_year:
+            occ_count_by_date[d_val] = occ_count_by_date.get(d_val, 0) + 1
+
+    # 2. PDF documents -> occurrence counts and covered dates
+    docs_res = await db.execute(select(PdfDocument))
+    docs = docs_res.scalars().all()
+    docs_by_id = {str(d.id): d for d in docs}
+
+    map_res = await db.execute(
+        select(OccurrencePdfMapping.pdf_document_id, OccurrencePdfMapping.occurrence_id)
+    )
+    doc_occ_sets: Dict[str, Set[str]] = {}
+    doc_covered_dates: Dict[str, Set[date]] = {}
+    for doc_id_raw, occ_id_raw in map_res.all():
+        doc_id_s = str(doc_id_raw)
+        occ_id_s = str(occ_id_raw)
+        doc_occ_sets.setdefault(doc_id_s, set()).add(occ_id_s)
+        occ_d = occ_dates_by_id.get(occ_id_s)
+        if occ_d is not None:
+            doc_covered_dates.setdefault(doc_id_s, set()).add(occ_d)
+
+    doc_info_cache: Dict[str, DocumentCalendarDocItem] = {}
+    for doc_id_s, doc in docs_by_id.items():
+        has_bin, sz = get_doc_file_info(doc)
+        doc_occ_count = len(doc_occ_sets.get(doc_id_s, set()))
+        doc_info_cache[doc_id_s] = DocumentCalendarDocItem(
+            id=doc_id_s,
+            filename=doc.filename,
+            has_binary=has_bin,
+            file_size_bytes=sz,
+            occurrence_count=doc_occ_count,
+            page_count=int(doc.page_count or 1),
+            report_period_start=doc.report_period_start,
+            emitted_at=doc.emitted_at,
+        )
+
+        anchor_d = (
+            _dt_to_plant_date(doc.report_period_start)
+            or _dt_to_plant_date(doc.emitted_at)
+            or _dt_to_plant_date(doc.created_at)
+        )
+        if anchor_d is not None:
+            years_set.add(anchor_d.year)
+            doc_covered_dates.setdefault(doc_id_s, set()).add(anchor_d)
+            end_d = _dt_to_plant_date(doc.report_period_end)
+            if end_d is not None and 0 < (end_d - anchor_d).days <= 3:
+                years_set.add(end_d.year)
+                cur_d = anchor_d + timedelta(days=1)
+                while cur_d <= end_d:
+                    doc_covered_dates[doc_id_s].add(cur_d)
+                    cur_d += timedelta(days=1)
+
+    docs_by_date: Dict[date, List[DocumentCalendarDocItem]] = {}
+    for doc_id_s, covered_set in doc_covered_dates.items():
+        item = doc_info_cache.get(doc_id_s)
+        if not item:
+            continue
+        for d_val in covered_set:
+            if d_val.year == target_year:
+                docs_by_date.setdefault(d_val, []).append(item)
+
+    active_dates = sorted(
+        {d for d in occ_count_by_date if d.year == target_year} | set(docs_by_date.keys())
+    )
+
+    days_out: List[DocumentCalendarDayOut] = []
+    days_complete = 0
+    days_records_without_pdf = 0
+    days_pdf_without_records = 0
+
+    for d_val in active_dates:
+        occ_cnt = occ_count_by_date.get(d_val, 0)
+        day_docs = sorted(
+            docs_by_date.get(d_val, []),
+            key=lambda x: (
+                x.report_period_start.isoformat() if x.report_period_start else "",
+                x.filename.lower(),
+            ),
+        )
+        pdf_cnt = len(day_docs)
+        with_bin_cnt = sum(1 for it in day_docs if it.has_binary)
+        purged_cnt = pdf_cnt - with_bin_cnt
+
+        if occ_cnt > 0 and with_bin_cnt > 0:
+            day_status = "complete"
+            days_complete += 1
+        elif occ_cnt > 0 and with_bin_cnt == 0:
+            day_status = "records_without_pdf"
+            days_records_without_pdf += 1
+        elif occ_cnt == 0 and pdf_cnt > 0:
+            day_status = "pdf_without_records"
+            days_pdf_without_records += 1
+        else:
+            day_status = "empty"
+
+        days_out.append(
+            DocumentCalendarDayOut(
+                date=d_val.isoformat(),
+                occurrence_count=occ_cnt,
+                pdf_count=pdf_cnt,
+                pdf_with_binary_count=with_bin_cnt,
+                pdf_purged_count=purged_cnt,
+                status=day_status,
+                documents=day_docs,
+            )
+        )
+
+    total_days_in_year = 366 if calendar.isleap(target_year) else 365
+    if target_year < today_date.year:
+        elapsed_days = total_days_in_year
+        active_elapsed = len(days_out)
+    elif target_year == today_date.year:
+        elapsed_days = (today_date - date(target_year, 1, 1)).days + 1
+        active_elapsed = sum(1 for item in days_out if date.fromisoformat(item.date) <= today_date)
+    else:
+        elapsed_days = 0
+        active_elapsed = 0
+
+    days_empty_to_today = max(0, elapsed_days - active_elapsed)
+
+    return DocumentCalendarOut(
+        year=target_year,
+        today=today_date.isoformat(),
+        available_years=sorted(years_set, reverse=True),
+        days=days_out,
+        summary={
+            "days_complete": days_complete,
+            "days_records_without_pdf": days_records_without_pdf,
+            "days_pdf_without_records": days_pdf_without_records,
+            "days_empty_to_today": days_empty_to_today,
+            "total_days_in_year": total_days_in_year,
+        },
     )
 
 

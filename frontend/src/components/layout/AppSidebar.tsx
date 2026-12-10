@@ -2,6 +2,7 @@ import React from 'react'
 import { NavLink } from 'react-router'
 import {
   BarChart3,
+  Calendar,
   CalendarCheck,
   ChevronLeft,
   ChevronRight,
@@ -135,7 +136,27 @@ export function AppSidebar() {
               )
             }
 
-            return linkContent
+            return (
+              <React.Fragment key={item.to}>
+                {linkContent}
+                {isExpanded && item.to === '/documentos' && (
+                  <NavLink
+                    to="/documentos/calendario"
+                    className={({ isActive }) =>
+                      cn(
+                        'flex items-center gap-2 ml-4 pl-2.5 pr-2 py-1 rounded-md text-[11px] font-medium border-l border-border/60 transition-colors',
+                        isActive
+                          ? 'bg-primary/10 text-primary font-semibold border-primary'
+                          : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+                      )
+                    }
+                  >
+                    <Calendar className="size-3.5 shrink-0" />
+                    <span className="truncate">Calendário Anual</span>
+                  </NavLink>
+                )}
+              </React.Fragment>
+            )
           })}
         </nav>
 

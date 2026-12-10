@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useLocation, useNavigate } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
-import { documentsApi } from '@/api'
-import type { DocumentReprocessResult, DocumentStats, PdfDocument } from '@/api/types'
+import { documentsApi, settingsApi } from '@/api'
+import type { DocumentReprocessResult, DocumentStats, PdfDocument, Settings as SystemSettings } from '@/api/types'
 import { useAuth } from '@/context/AuthContext'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -17,6 +17,7 @@ import {
 } from '@/components/ui/dialog'
 import { UploadModal } from '@/components/layout/UploadModal'
 import { DocumentCleanupModal } from '@/components/documents/DocumentCleanupModal'
+import { DocumentAnnualCalendar } from '@/components/documents/DocumentAnnualCalendar'
 import {
   AlertTriangle,
   ArrowUpDown,
@@ -43,6 +44,7 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   X,
@@ -55,13 +57,21 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { toast } from 'sonner'
-import { cn } from '@/lib/utils'
+import { cn, formatBytes } from '@/lib/utils'
 import { fmtNaiveDate, fmtNaiveDateTime, parseNaive } from '@/lib/datetime'
 
-export function Documents() {
+export interface DocumentsProps {
+  initialTab?: 'list' | 'calendar'
+}
+
+export function Documents({ initialTab = 'list' }: DocumentsProps) {
   const { user } = useAuth()
   const navigate = useNavigate()
+  const location = useLocation()
   const queryClient = useQueryClient()
+
+  const activeTab: 'list' | 'calendar' =
+    location.pathname.endsWith('/calendario') || initialTab === 'calendar' ? 'calendar' : 'list'
 
   const [documents, setDocuments] = useState<PdfDocument[]>([])
   const [stats, setStats] = useState<DocumentStats | null>(null)
@@ -77,6 +87,16 @@ export function Documents() {
   const [reprocessingDocId, setReprocessingDocId] = useState<string | null>(null)
   const [reprocessingBatch, setReprocessingBatch] = useState(false)
   const [reprocessResult, setReprocessResult] = useState<DocumentReprocessResult | null>(null)
+  const [calendarRefreshKey, setCalendarRefreshKey] = useState(0)
+
+  // Storage Quota / Threshold Modal
+  const [quotaOpen, setQuotaOpen] = useState(false)
+  const [quotaSettings, setQuotaSettings] = useState<SystemSettings | null>(null)
+  const [quotaMbInput, setQuotaMbInput] = useState('')
+  const [warningPctInput, setWarningPctInput] = useState('75')
+  const [criticalPctInput, setCriticalPctInput] = useState('90')
+  const [loadingQuota, setLoadingQuota] = useState(false)
+  const [savingQuota, setSavingQuota] = useState(false)
 
   // Filters & Management State
   const [search, setSearch] = useState('')
@@ -107,6 +127,7 @@ export function Documents() {
       setDocuments(res.items)
       setTotal(res.total)
       if (st) setStats(st)
+      setCalendarRefreshKey((k) => k + 1)
     } catch (err: any) {
       console.error('Falha ao listar documentos:', err)
       toast.error('Erro ao listar relatórios do sistema', {
@@ -121,12 +142,54 @@ export function Documents() {
     loadData(1)
   }, [])
 
-  const formatBytes = (bytes?: number) => {
-    if (!bytes || bytes <= 0) return '0 B'
-    if (bytes < 1024) return `${bytes} B`
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-    if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
+  const openQuotaModal = async () => {
+    setQuotaOpen(true)
+    setLoadingQuota(true)
+    try {
+      const cfg = await settingsApi.get()
+      setQuotaSettings(cfg)
+      setQuotaMbInput(cfg.storage_quota_mb && cfg.storage_quota_mb > 0 ? String(cfg.storage_quota_mb) : '')
+      setWarningPctInput(String(cfg.storage_warning_pct ?? stats?.storage_warning_pct ?? 75))
+      setCriticalPctInput(String(cfg.storage_critical_pct ?? stats?.storage_critical_pct ?? 90))
+    } catch (err: any) {
+      toast.error(err?.message || 'Erro ao carregar parâmetros de capacidade')
+      setQuotaOpen(false)
+    } finally {
+      setLoadingQuota(false)
+    }
+  }
+
+  const handleSaveQuota = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!quotaSettings) return
+    const trimmedQuota = quotaMbInput.trim()
+    const parsedQuota = trimmedQuota ? Number(trimmedQuota) : null
+    if (parsedQuota !== null && (!Number.isFinite(parsedQuota) || parsedQuota <= 0)) {
+      toast.error('Informe uma cota em MB maior que zero ou deixe em branco para usar o disco do servidor.')
+      return
+    }
+    const warnPct = Number(warningPctInput)
+    const critPct = Number(criticalPctInput)
+    if (!Number.isFinite(warnPct) || !Number.isFinite(critPct) || warnPct < 1 || critPct > 99 || warnPct >= critPct) {
+      toast.error('Os limites devem estar entre 1% e 99%, com Alerta menor que Crítico.')
+      return
+    }
+    setSavingQuota(true)
+    try {
+      await settingsApi.put({
+        ...quotaSettings,
+        storage_quota_mb: parsedQuota !== null ? Math.round(parsedQuota) : null,
+        storage_warning_pct: Math.round(warnPct),
+        storage_critical_pct: Math.round(critPct),
+      })
+      toast.success('Parâmetros diagnósticos de armazenamento salvos!')
+      setQuotaOpen(false)
+      await loadData(page)
+    } catch (err: any) {
+      toast.error(err?.message || 'Erro ao salvar parâmetros de armazenamento')
+    } finally {
+      setSavingQuota(false)
+    }
   }
 
   // Filter & Sort Logic
@@ -396,6 +459,30 @@ export function Documents() {
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            {/* Primary Tab Switcher: List vs Annual Calendar */}
+            <div className="flex items-center gap-0.5 bg-muted/60 p-0.5 rounded-md border border-border/50">
+              <Button
+                type="button"
+                size="xs"
+                variant={activeTab === 'list' ? 'default' : 'ghost'}
+                onClick={() => navigate('/documentos')}
+                className="h-6.5 gap-1 text-xs"
+              >
+                <List className="size-3.5" />
+                Lista de Documentos
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant={activeTab === 'calendar' ? 'default' : 'ghost'}
+                onClick={() => navigate('/documentos/calendario')}
+                className="h-6.5 gap-1 text-xs"
+              >
+                <Calendar className="size-3.5" />
+                Calendário Anual
+              </Button>
+            </div>
+
             {user?.is_admin && (
               <>
                 <Button
@@ -437,65 +524,206 @@ export function Documents() {
 
         {/* Storage & Audit Metric Bar */}
         {stats && (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 border-t border-border/40">
-            <div className="bg-muted/30 p-2 rounded-md flex items-center gap-2.5">
-              <div className="size-7 rounded bg-primary/10 text-primary flex items-center justify-center shrink-0">
-                <FileText className="size-3.5" />
+          <div className="space-y-2.5 pt-1 border-t border-border/40">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="bg-muted/30 p-2 rounded-md flex items-center gap-2.5">
+                <div className="size-7 rounded bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                  <FileText className="size-3.5" />
+                </div>
+                <div className="overflow-hidden">
+                  <span className="text-[10px] text-muted-foreground block truncate">Relatórios Ingeridos</span>
+                  <span className="text-xs font-bold font-mono text-foreground block">
+                    {stats.total_documents} arquivos
+                  </span>
+                  <span className="text-[10px] text-muted-foreground font-mono truncate block">
+                    {stats.total_with_binary_documents ?? Math.max(0, stats.total_documents - stats.total_purged_documents)} em disco • {stats.total_purged_documents} otim.
+                  </span>
+                </div>
               </div>
-              <div className="overflow-hidden">
-                <span className="text-[10px] text-muted-foreground block truncate">Relatórios Ingeridos</span>
-                <span className="text-xs font-bold font-mono text-foreground">{stats.total_documents} arquivos</span>
-              </div>
-            </div>
 
-            <div className="bg-muted/30 p-2 rounded-md flex items-center gap-2.5">
-              <div className="size-7 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                <HardDrive className="size-3.5" />
-              </div>
-              <div className="overflow-hidden">
-                <span className="text-[10px] text-muted-foreground block truncate">Espaço em Disco</span>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-xs font-bold font-mono text-foreground">
+              <div className="bg-muted/30 p-2 rounded-md flex items-center gap-2.5">
+                <div className="size-7 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                  <HardDrive className="size-3.5" />
+                </div>
+                <div className="overflow-hidden">
+                  <span className="text-[10px] text-muted-foreground block truncate">PDFs Armazenados</span>
+                  <span className="text-xs font-bold font-mono text-foreground block">
                     {formatBytes(stats.total_storage_bytes)}
                   </span>
-                  {stats.total_purged_documents > 0 && (
-                    <Badge variant="outline" className="text-[9px] px-1 py-0 h-4 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20">
-                      {stats.total_purged_documents} otimizados
-                    </Badge>
+                  {(stats.original_storage_bytes !== undefined || stats.ocr_storage_bytes !== undefined) && (
+                    <span className="text-[10px] text-muted-foreground font-mono truncate block">
+                      Orig: {formatBytes(stats.original_storage_bytes)} • OCR: {formatBytes(stats.ocr_storage_bytes)}
+                    </span>
                   )}
+                </div>
+              </div>
+
+              <div className="bg-muted/30 p-2 rounded-md flex items-center gap-2.5">
+                <div className="size-7 rounded bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                  <Database className="size-3.5" />
+                </div>
+                <div className="overflow-hidden">
+                  <span className="text-[10px] text-muted-foreground block truncate">Banco de Dados</span>
+                  <span className="text-xs font-bold font-mono text-foreground block">
+                    {stats.database_size_bytes != null ? formatBytes(stats.database_size_bytes) : 'N/D'}
+                  </span>
+                  <span className="text-[10px] text-muted-foreground font-mono truncate block">
+                    {stats.total_occurrences} registros mapeados
+                  </span>
+                </div>
+              </div>
+
+              <div className="bg-muted/30 p-2 rounded-md flex items-center gap-2.5">
+                <div className="size-7 rounded bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                  <Calendar className="size-3.5" />
+                </div>
+                <div className="overflow-hidden">
+                  <span className="text-[10px] text-muted-foreground block truncate">Cobertura do Acervo</span>
+                  <span className="text-[11px] font-medium font-mono text-foreground truncate block">
+                    {stats.oldest_report_date
+                      ? `${fmtNaiveDate(stats.oldest_report_date)} → ${stats.newest_report_date ? fmtNaiveDate(stats.newest_report_date) : 'Hoje'}`
+                      : 'Em sincronização'}
+                  </span>
                 </div>
               </div>
             </div>
 
-            <div className="bg-muted/30 p-2 rounded-md flex items-center gap-2.5">
-              <div className="size-7 rounded bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
-                <Database className="size-3.5" />
-              </div>
-              <div className="overflow-hidden">
-                <span className="text-[10px] text-muted-foreground block truncate">Ocorrências Mapeadas</span>
-                <span className="text-xs font-bold font-mono text-foreground">
-                  {stats.total_occurrences} registros
-                </span>
-              </div>
-            </div>
+            {/* Diagnostic Capacity & Health Banner (100% Informational / Zero Auto-Delete) */}
+            {(() => {
+              const health = stats.health_status || 'unknown'
+              const capSource = stats.capacity_source || 'unknown'
+              const usedPct =
+                typeof stats.used_percent === 'number' && Number.isFinite(stats.used_percent)
+                  ? Math.min(100, Math.max(0, stats.used_percent))
+                  : null
+              const sourceLabel =
+                capSource === 'configured_quota'
+                  ? `Cota Configurada (${stats.storage_quota_mb} MB)`
+                  : capSource === 'host_disk'
+                    ? 'Disco do Servidor'
+                    : 'Não legível'
 
-            <div className="bg-muted/30 p-2 rounded-md flex items-center gap-2.5">
-              <div className="size-7 rounded bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
-                <Calendar className="size-3.5" />
-              </div>
-              <div className="overflow-hidden">
-                <span className="text-[10px] text-muted-foreground block truncate">Cobertura do Acervo</span>
-                <span className="text-[11px] font-medium font-mono text-foreground truncate block">
-                  {stats.oldest_report_date
-                    ? `${fmtNaiveDate(stats.oldest_report_date)} → ${stats.newest_report_date ? fmtNaiveDate(stats.newest_report_date) : 'Hoje'}`
-                    : 'Em sincronização'}
-                </span>
-              </div>
-            </div>
+              return (
+                <div
+                  className={cn(
+                    'rounded-md border p-2.5 text-xs space-y-2',
+                    health === 'critical'
+                      ? 'border-red-500/50 bg-red-500/10'
+                      : health === 'warning'
+                        ? 'border-amber-500/50 bg-amber-500/10'
+                        : 'border-border/60 bg-muted/20'
+                  )}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      {health === 'critical' ? (
+                        <ShieldAlert className="size-4 text-red-600 dark:text-red-400 shrink-0" />
+                      ) : health === 'warning' ? (
+                        <AlertTriangle className="size-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                      ) : (
+                        <HardDrive className="size-4 text-primary shrink-0" />
+                      )}
+
+                      <span className="font-semibold text-foreground">
+                        Diagnóstico de Capacidade e Disco
+                      </span>
+
+                      <Badge variant="outline" className="text-[10px] font-mono">
+                        {sourceLabel}
+                      </Badge>
+
+                      {health === 'critical' && (
+                        <Badge variant="destructive" className="text-[10px]">
+                          Espaço Crítico — Recomenda-se sanear PDFs armazenados
+                        </Badge>
+                      )}
+                      {health === 'warning' && (
+                        <Badge variant="warning" className="text-[10px]">
+                          Alerta de Capacidade ({usedPct?.toFixed(1)}%)
+                        </Badge>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {stats.effective_capacity_bytes != null && (
+                        <span className="text-[11px] font-mono text-foreground">
+                          <strong>{formatBytes(stats.effective_used_bytes)}</strong> /{' '}
+                          {formatBytes(stats.effective_capacity_bytes)}
+                          {stats.effective_free_bytes != null && (
+                            <span className="text-muted-foreground">
+                              {' '}
+                              ({formatBytes(stats.effective_free_bytes)} livres)
+                            </span>
+                          )}
+                        </span>
+                      )}
+
+                      {user?.is_admin && (health === 'critical' || health === 'warning') && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant={health === 'critical' ? 'destructive' : 'outline'}
+                          onClick={() => {
+                            setCleanupAction('purge_binaries')
+                            setCleanupOpen(true)
+                          }}
+                          className="h-6 text-[11px] gap-1"
+                        >
+                          <HardDrive className="size-3" />
+                          Sanear PDFs
+                        </Button>
+                      )}
+
+                      {user?.is_admin && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          onClick={openQuotaModal}
+                          className="h-6 text-[11px] gap-1"
+                        >
+                          <SlidersHorizontal className="size-3" />
+                          Definir Cota / Parâmetros
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+
+                  {usedPct !== null && (
+                    <div className="flex items-center gap-2">
+                      <div className="flex-1 h-1.5 rounded-full bg-muted overflow-hidden">
+                        <div
+                          className={cn(
+                            'h-full transition-all duration-300',
+                            health === 'critical'
+                              ? 'bg-red-500'
+                              : health === 'warning'
+                                ? 'bg-amber-500'
+                                : 'bg-emerald-500'
+                          )}
+                          style={{ width: `${usedPct}%` }}
+                        />
+                      </div>
+                      <span className="text-[10px] font-mono font-bold w-12 text-right">
+                        {usedPct.toFixed(1)}%
+                      </span>
+                    </div>
+                  )}
+
+                  {(stats.diagnostic_message || (!stats.disk_readable && !stats.storage_quota_mb)) && (
+                    <p className="text-[11px] text-muted-foreground">
+                      {stats.diagnostic_message ||
+                        'Não foi possível ler o disco do servidor automaticamente. Configure uma Cota Diagnóstica em MB para monitorar a capacidade.'}
+                    </p>
+                  )}
+                </div>
+              )
+            })()}
           </div>
         )}
 
-        {/* Filter and View Toolbar */}
+        {/* Filter and View Toolbar (List tab only) */}
+        {activeTab === 'list' && (
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-border/40 text-xs">
           {/* Search Box */}
           <div className="relative flex-1 min-w-0 w-full sm:w-auto sm:min-w-[200px] max-w-sm">
@@ -637,11 +865,18 @@ export function Documents() {
             </div>
           </div>
         </div>
+        )}
       </div>
 
       {/* Main Content Area */}
       <div className="flex-1 overflow-y-auto p-4 max-w-7xl mx-auto w-full space-y-4">
-        {loading ? (
+        {activeTab === 'calendar' ? (
+          <DocumentAnnualCalendar
+            onOpenUpload={() => setUploadOpen(true)}
+            onDataMutated={() => loadData(page)}
+            refreshKey={calendarRefreshKey}
+          />
+        ) : loading ? (
           <div className="flex items-center justify-center p-16 text-muted-foreground">
             <Loader2 className="size-6 animate-spin mr-2" />
             <span>Carregando acervo de relatórios...</span>
@@ -1097,6 +1332,93 @@ export function Documents() {
               </>
             )}
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Diagnostic Storage Quota & Thresholds Modal */}
+      <Dialog open={quotaOpen} onOpenChange={setQuotaOpen}>
+        <DialogContent className="sm:max-w-md max-w-[95vw]">
+          <DialogHeader>
+            <DialogTitle className="text-sm font-semibold flex items-center gap-2">
+              <SlidersHorizontal className="size-4 text-primary" />
+              Parâmetros Diagnósticos de Capacidade
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Configuração exclusivamente informativa para alertas visuais. Nenhum PDF é apagado automaticamente.
+            </DialogDescription>
+          </DialogHeader>
+
+          {loadingQuota ? (
+            <div className="py-8 flex items-center justify-center text-xs text-muted-foreground gap-2">
+              <Loader2 className="size-4 animate-spin" /> Carregando configurações...
+            </div>
+          ) : (
+            <form onSubmit={handleSaveQuota} className="space-y-3 text-xs">
+              <div>
+                <label className="font-medium text-foreground block mb-1">
+                  Cota Diagnóstica de Armazenamento (MB)
+                </label>
+                <Input
+                  type="number"
+                  min={1}
+                  step={1}
+                  value={quotaMbInput}
+                  onChange={(e) => setQuotaMbInput(e.target.value)}
+                  placeholder="Vazio = leitura automática do disco do servidor"
+                  className="h-8 text-xs font-mono"
+                />
+                <span className="text-[10px] text-muted-foreground block mt-1">
+                  Deixe em branco para monitorar automaticamente o disco do servidor. Quando preenchido, usa (PDFs + Banco) / Cota.
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-medium text-foreground block mb-1">Alerta Amarelo (%)</label>
+                  <Input
+                    type="number"
+                    min={1}
+                    max={98}
+                    value={warningPctInput}
+                    onChange={(e) => setWarningPctInput(e.target.value)}
+                    className="h-8 text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="font-medium text-foreground block mb-1">Alerta Crítico (%)</label>
+                  <Input
+                    type="number"
+                    min={2}
+                    max={99}
+                    value={criticalPctInput}
+                    onChange={(e) => setCriticalPctInput(e.target.value)}
+                    className="h-8 text-xs font-mono"
+                  />
+                </div>
+              </div>
+
+              <DialogFooter className="pt-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setQuotaOpen(false)}
+                  disabled={savingQuota}
+                >
+                  Cancelar
+                </Button>
+                <Button type="submit" size="sm" disabled={savingQuota}>
+                  {savingQuota ? (
+                    <>
+                      <Loader2 className="size-3.5 mr-1.5 animate-spin" /> Salvando...
+                    </>
+                  ) : (
+                    'Salvar Parâmetros'
+                  )}
+                </Button>
+              </DialogFooter>
+            </form>
+          )}
         </DialogContent>
       </Dialog>
     </div>

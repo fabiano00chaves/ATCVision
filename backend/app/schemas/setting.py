@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, Dict, List, Optional
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, model_validator
 
 
 class SettingsPayload(BaseModel):
@@ -15,10 +15,19 @@ class SettingsPayload(BaseModel):
     ocr_enabled: bool = True
     ocr_min_chars_per_page: int = 40
     bad_actor_default_days: int = 7
+    storage_quota_mb: Optional[int] = Field(default=None, ge=1, le=10485760)
+    storage_warning_pct: int = Field(default=75, ge=1, le=99)
+    storage_critical_pct: int = Field(default=90, ge=2, le=100)
     specialty_rules: Dict[str, List[str]] = {
         "ELETRICA": ["STGEET", "ELET", "AUTOM", "058/AT00"],
         "MECANICA": ["STGEMT", "MEC", "184/AT00", "068/AT00"],
     }
+
+    @model_validator(mode="after")
+    def validate_storage_thresholds(self) -> "SettingsPayload":
+        if self.storage_critical_pct <= self.storage_warning_pct:
+            raise ValueError("O limiar crítico de armazenamento deve ser maior que o limiar de alerta.")
+        return self
 
 
 class ApiTokenOut(BaseModel):

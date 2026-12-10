@@ -106,12 +106,18 @@ export function Settings() {
 
   const handleSaveSettings = async () => {
     if (!settingsData) return
+    const warn = settingsData.storage_warning_pct ?? 75
+    const crit = settingsData.storage_critical_pct ?? 90
+    if (warn >= crit) {
+      toast.error('O limite de alerta amarelo deve ser menor que o limite crítico.')
+      return
+    }
     try {
       const updated = await settingsApi.put(settingsData)
       setSettingsData(updated)
       toast.success('Configurações do sistema salvas com sucesso!')
-    } catch {
-      toast.error('Erro ao atualizar configurações')
+    } catch (err: any) {
+      toast.error(err?.message || 'Erro ao atualizar configurações')
     }
   }
 
@@ -329,6 +335,69 @@ export function Settings() {
                     })
                   }
                   className="w-24 mt-1 font-mono text-xs"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Storage Diagnostic Quota & Alert Thresholds */}
+          <div className="pt-3 border-t space-y-2 text-xs">
+            <div>
+              <span className="font-medium text-foreground block">
+                Diagnóstico de Capacidade de Armazenamento (PDFs + Banco)
+              </span>
+              <span className="text-[10px] text-muted-foreground">
+                Exclusivamente informativo (nunca remove PDFs automaticamente). Deixe a cota vazia para ler o disco do servidor.
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label className="font-medium">Cota Diagnóstica (MB)</label>
+                <Input
+                  type="number"
+                  min={1}
+                  value={settingsData.storage_quota_mb ?? ''}
+                  onChange={(e) => {
+                    const v = e.target.value.trim()
+                    setSettingsData({
+                      ...settingsData,
+                      storage_quota_mb: v ? Math.max(1, parseInt(v, 10) || 1) : null,
+                    })
+                  }}
+                  placeholder="Automático (disco)"
+                  className="mt-1 font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label className="font-medium">Limite de Alerta (%)</label>
+                <Input
+                  type="number"
+                  min={1}
+                  max={98}
+                  value={settingsData.storage_warning_pct ?? 75}
+                  onChange={(e) =>
+                    setSettingsData({
+                      ...settingsData,
+                      storage_warning_pct: Math.min(98, Math.max(1, parseInt(e.target.value, 10) || 75)),
+                    })
+                  }
+                  className="mt-1 font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label className="font-medium">Limite Crítico (%)</label>
+                <Input
+                  type="number"
+                  min={2}
+                  max={99}
+                  value={settingsData.storage_critical_pct ?? 90}
+                  onChange={(e) =>
+                    setSettingsData({
+                      ...settingsData,
+                      storage_critical_pct: Math.min(99, Math.max(2, parseInt(e.target.value, 10) || 90)),
+                    })
+                  }
+                  className="mt-1 font-mono text-xs"
                 />
               </div>
             </div>

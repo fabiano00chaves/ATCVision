@@ -102,7 +102,8 @@ export function App() {
                         <Route path="/ocorrencias/:id" element={<Occurrences />} />
                         <Route path="/dashboards" element={<Dashboards />} />
                         <Route path="/relatorios" element={<Reports />} />
-                        <Route path="/documentos" element={<Documents />} />
+                        <Route path="/documentos" element={<Documents initialTab="list" />} />
+                        <Route path="/documentos/calendario" element={<Documents initialTab="calendar" />} />
                         <Route path="/config" element={<Settings />} />
                       </Route>
                       <Route path="*" element={<Navigate to="/" replace />} />
