@@ -5,12 +5,20 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Set
 
 from sqlalchemy import delete, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import FunctionalLocation, Occurrence
 from app.schemas.functional_location import FunctionalLocationUpdate
 
 log = logging.getLogger("atc.functional_locations")
+
+
+def _clamp_str(value: Optional[str], max_len: int) -> Optional[str]:
+    if value is None:
+        return None
+    s = str(value)
+    return s[:max_len] if len(s) > max_len else s
 
 
 def utc_now() -> datetime:
@@ -36,7 +44,10 @@ def decompose_functional_location(
     if not raw_code:
         return []
 
-    cleaned = raw_code.strip().upper()
+    cleaned = " ".join(raw_code.strip().upper().split()).replace("/", "-")
+    while "--" in cleaned:
+        cleaned = cleaned.replace("--", "-")
+    cleaned = cleaned.rstrip("-.,;:")
     parts = [p.strip() for p in cleaned.split("-") if p.strip()]
     if not parts:
         return []
@@ -45,20 +56,22 @@ def decompose_functional_location(
     num_parts = len(parts)
 
     for i in range(num_parts):
-        segment = parts[i]
-        full_code = "-".join(parts[: i + 1])
-        parent_code = "-".join(parts[:i]) if i > 0 else None
+        segment = _clamp_str(parts[i], 64) or parts[i][:64]
+        full_code_raw = "-".join(parts[: i + 1])
+        full_code = _clamp_str(full_code_raw, 128) or full_code_raw[:128]
+        parent_raw = "-".join(parts[:i]) if i > 0 else None
+        parent_code = _clamp_str(parent_raw, 128)
         level = i + 1
         is_terminal = (i == num_parts - 1)
 
         # Plant tree heuristic (SLM1, SLM2, LAM1, etc.)
         node_arvore: Optional[str] = None
         if arvore_planta:
-            node_arvore = arvore_planta
+            node_arvore = _clamp_str(arvore_planta.strip().upper(), 32)
         elif num_parts >= 3 and i >= 2:
-            node_arvore = parts[2]
+            node_arvore = _clamp_str(parts[2], 32)
         elif num_parts < 3 and arvore_planta:
-            node_arvore = arvore_planta
+            node_arvore = _clamp_str(arvore_planta.strip().upper(), 32)
 
         node_desc = description.strip() if (is_terminal and description and description.strip()) else None
 
@@ -135,7 +148,7 @@ async def learn_functional_locations_batch(
 
     for lvl in sorted_levels:
         for node_data in nodes_by_level[lvl]:
-            code = node_data["full_code"]
+            code = _clamp_str(node_data["full_code"], 128) or node_data["full_code"][:128]
             term_inc = terminal_counts.get(code, 0)
 
             if code in existing_map:
@@ -146,23 +159,37 @@ async def learn_functional_locations_batch(
                 if node_data["description"] and (not existing.description or len(node_data["description"]) > len(existing.description)):
                     existing.description = node_data["description"]
                 if node_data["arvore_planta"] and not existing.arvore_planta:
-                    existing.arvore_planta = node_data["arvore_planta"]
+                    existing.arvore_planta = _clamp_str(node_data["arvore_planta"], 32)
             else:
                 new_fl = FunctionalLocation(
                     full_code=code,
-                    parent_code=node_data["parent_code"],
-                    segment_code=node_data["segment_code"],
+                    parent_code=_clamp_str(node_data["parent_code"], 128),
+                    segment_code=_clamp_str(node_data["segment_code"], 64) or code[:64],
                     level=node_data["level"],
                     description=node_data["description"],
                     custom_label=None,
-                    arvore_planta=node_data["arvore_planta"],
+                    arvore_planta=_clamp_str(node_data["arvore_planta"], 32),
                     occurrence_count=term_inc,
                     first_seen_at=now,
                     last_seen_at=now,
                     is_active=True,
                 )
-                db.add(new_fl)
-                existing_map[code] = new_fl
+                try:
+                    async with db.begin_nested():
+                        db.add(new_fl)
+                        await db.flush()
+                    existing_map[code] = new_fl
+                except IntegrityError:
+                    # Concurrent worker inserted the same FunctionalLocation node; reload cleanly
+                    r_existing = await db.execute(
+                        select(FunctionalLocation).where(FunctionalLocation.full_code == code)
+                    )
+                    existing_concurrent = r_existing.scalar_one_or_none()
+                    if existing_concurrent is not None:
+                        existing_concurrent.last_seen_at = now
+                        if term_inc > 0:
+                            existing_concurrent.occurrence_count += term_inc
+                        existing_map[code] = existing_concurrent
         await db.flush()
 
     return len(decomposed_nodes)

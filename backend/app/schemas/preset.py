@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 
 class FilterPayload(BaseModel):
     functional_locations_prefixes: List[str] = []
+    areas_operacionais: List[str] = []
     planning_groups: List[str] = []
     specialties: List[str] = []
     reportado_por_ids: List[str] = []
@@ -14,6 +15,8 @@ class FilterPayload(BaseModel):
     arvores: List[str] = []
     turnos: List[str] = []
     status_atc: List[str] = []
+    prioridade_atc: List[str] = []
+    prioridade_sap: List[str] = []
     fl_desc: Optional[str] = None
     only_pane: bool = False
     only_jump: bool = False

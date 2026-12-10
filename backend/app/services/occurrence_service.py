@@ -27,6 +27,7 @@ from sqlalchemy import (
     update,
     String,
 )
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -37,12 +38,18 @@ from app.db.models import (
     OccurrenceComment,
     OccurrenceConfirmation,
     OccurrencePdfMapping,
+    OperationalUnit,
+    OperationalUnitRule,
     PdfDocument,
     SystemSetting,
     User,
 )
 from app.schemas.occurrence import OccurrencePatch
-from app.services.operational_unit_service import load_active_unit_rules, resolve_fl_to_unit
+from app.services.operational_unit_service import (
+    build_fl_prefix_sql_condition,
+    load_active_unit_rules,
+    resolve_fl_to_unit,
+)
 from app.services.pdf_extractor import (
     ExtractionResult,
     ParsedOccurrence,
@@ -51,6 +58,13 @@ from app.services.pdf_extractor import (
 )
 
 log = logging.getLogger("atc.occurrence_service")
+
+
+def _clamp_str(value: Optional[str], max_len: int) -> Optional[str]:
+    if value is None:
+        return None
+    s = str(value)
+    return s[:max_len] if len(s) > max_len else s
 
 
 def calculate_sha256(filepath: Path) -> str:
@@ -265,40 +279,56 @@ async def _upsert_parsed_occurrence(
             other_count = int(other_res.scalar() or 0)
         sole_source_refresh = replace_sap_fields and other_count == 0
 
-        # Upgrade Nota-only key -> Ordem key cleanly without duplicating occurrences
+        # Upgrade Nota-only key -> Ordem key cleanly without colliding with another existing row
         if parsed_occ.numero_ordem and (
             existing_occ.numero_ordem is None or existing_occ.unique_sap_key.startswith("N")
         ):
-            existing_occ.unique_sap_key = key
+            safe_key = _clamp_str(key, 64) or key[:64]
+            if safe_key != existing_occ.unique_sap_key:
+                collision_res = await db.execute(
+                    select(Occurrence.id).where(
+                        Occurrence.unique_sap_key == safe_key,
+                        Occurrence.id != existing_occ.id,
+                    )
+                )
+                if collision_res.scalar_one_or_none() is None:
+                    existing_occ.unique_sap_key = safe_key
+                else:
+                    log.warning(
+                        "Skipped unique_sap_key upgrade %s -> %s for occurrence %s due to collision",
+                        existing_occ.unique_sap_key,
+                        safe_key,
+                        existing_occ.id,
+                    )
 
-        existing_occ.tipo_ocorrencia = parsed_occ.tipo_ocorrencia
+        existing_occ.tipo_ocorrencia = _clamp_str(parsed_occ.tipo_ocorrencia, 32) or "CORRETIVA"
 
         if sole_source_refresh:
-            existing_occ.numero_nota = parsed_occ.numero_nota
-            existing_occ.numero_ordem = parsed_occ.numero_ordem
-            existing_occ.titulo = parsed_occ.titulo or "(sem título)"
-            existing_occ.status_ordem = parsed_occ.status_ordem
-            existing_occ.prioridade_sap = parsed_occ.prioridade_sap
-            existing_occ.tipo_ordem_sap = parsed_occ.tipo_ordem_sap
+            existing_occ.numero_nota = _clamp_str(parsed_occ.numero_nota, 32)
+            existing_occ.numero_ordem = _clamp_str(parsed_occ.numero_ordem, 32)
+            existing_occ.titulo = _clamp_str(parsed_occ.titulo, 512) or "(sem título)"
+            existing_occ.status_ordem = _clamp_str(parsed_occ.status_ordem, 128)
+            existing_occ.prioridade_sap = _clamp_str(parsed_occ.prioridade_sap, 64)
+            existing_occ.tipo_ordem_sap = _clamp_str(parsed_occ.tipo_ordem_sap, 128)
             existing_occ.data_abertura = parsed_occ.data_abertura
             existing_occ.hora_abertura = parsed_occ.hora_abertura
             existing_occ.abertura_timestamp = parsed_occ.abertura_timestamp
-            existing_occ.turno = parsed_occ.turno
-            existing_occ.grupo_planejamento = parsed_occ.grupo_planejamento
-            existing_occ.reportado_por_id = parsed_occ.reportado_por_id
-            existing_occ.reportado_por_nome = parsed_occ.reportado_por_nome
-            existing_occ.especialidade = parsed_occ.especialidade or "OUTRA"
-            existing_occ.posicao_funcional = parsed_occ.posicao_funcional
-            existing_occ.arvore_planta = parsed_occ.arvore_planta
+            existing_occ.turno = _clamp_str(parsed_occ.turno, 32)
+            existing_occ.grupo_planejamento = _clamp_str(parsed_occ.grupo_planejamento, 32)
+            existing_occ.reportado_por_id = _clamp_str(parsed_occ.reportado_por_id, 64)
+            existing_occ.reportado_por_nome = _clamp_str(parsed_occ.reportado_por_nome, 128)
+            existing_occ.especialidade = _clamp_str(parsed_occ.especialidade, 32) or "OUTRA"
+            existing_occ.posicao_funcional = _clamp_str(parsed_occ.posicao_funcional, 128)
+            existing_occ.arvore_planta = _clamp_str(parsed_occ.arvore_planta, 32)
             existing_occ.descricao_posicao_funcional = parsed_occ.descricao_posicao_funcional
-            existing_occ.descricao_curta_objeto = parsed_occ.descricao_curta_objeto
-            existing_occ.equipamento_codigo = parsed_occ.equipamento_codigo
-            existing_occ.equipamento_descricao = parsed_occ.equipamento_descricao
+            existing_occ.descricao_curta_objeto = _clamp_str(parsed_occ.descricao_curta_objeto, 512)
+            existing_occ.equipamento_codigo = _clamp_str(parsed_occ.equipamento_codigo, 64)
+            existing_occ.equipamento_descricao = _clamp_str(parsed_occ.equipamento_descricao, 255)
             existing_occ.descricao_longa_notificacao = parsed_occ.descricao_longa_notificacao
             existing_occ.descricao_longa_ordem = parsed_occ.descricao_longa_ordem
             existing_occ.texto_confirmacao = parsed_occ.texto_confirmacao
-            existing_occ.defeito = parsed_occ.defeito
-            existing_occ.causa = parsed_occ.causa
+            existing_occ.defeito = _clamp_str(parsed_occ.defeito, 255)
+            existing_occ.causa = _clamp_str(parsed_occ.causa, 255)
             existing_occ.observacoes_objeto = parsed_occ.observacoes_objeto
             existing_occ.inicio_avaria = parsed_occ.inicio_avaria
             existing_occ.fim_avaria = parsed_occ.fim_avaria
@@ -309,28 +339,29 @@ async def _upsert_parsed_occurrence(
                 existing_occ.teve_pane = True
                 existing_occ.flag_relevante = True
             existing_occ.tem_jump_force = bool(parsed_occ.tem_jump_force)
-            existing_occ.jump_origem = parsed_occ.jump_origem
+            existing_occ.jump_origem = _clamp_str(parsed_occ.jump_origem, 32)
             existing_occ.detalhe_jump_tarefas = parsed_occ.detalhe_jump_tarefas
             # Preserve manual ATC jump clearance (jump_retirado_em or manual RETIRADO)
             if existing_occ.jump_retirado_em is not None or existing_occ.jump_status == "RETIRADO":
                 existing_occ.jump_status = "RETIRADO"
             else:
-                existing_occ.jump_status = parsed_occ.jump_status
+                existing_occ.jump_status = _clamp_str(parsed_occ.jump_status, 32)
             existing_occ.operacoes = list(parsed_occ.operacoes or [])
             existing_occ.objetos = list(parsed_occ.objetos or [])
 
             await db.execute(
                 delete(OccurrenceConfirmation).where(OccurrenceConfirmation.occurrence_id == existing_occ.id)
             )
+            db.expire(existing_occ, ["confirmations"])
             merged_conf_rows: list[Any] = []
             for conf in parsed_occ.confirmations:
                 new_c = OccurrenceConfirmation(
                     occurrence_id=existing_occ.id,
                     data_execucao=conf.data_execucao,
                     hora_execucao=conf.hora_execucao,
-                    centro_trabalho=conf.centro_trabalho,
-                    matricula=conf.matricula,
-                    nome_executante=conf.nome_executante,
+                    centro_trabalho=_clamp_str(conf.centro_trabalho, 64),
+                    matricula=_clamp_str(conf.matricula, 32),
+                    nome_executante=_clamp_str(conf.nome_executante, 128),
                     duracao_min=conf.duracao_min,
                 )
                 db.add(new_c)
@@ -345,35 +376,35 @@ async def _upsert_parsed_occurrence(
             existing_occ.primeira_confirmacao_em = conf_min
             existing_occ.ultima_confirmacao_em = conf_max
         else:
-            existing_occ.numero_nota = parsed_occ.numero_nota or existing_occ.numero_nota
-            existing_occ.numero_ordem = parsed_occ.numero_ordem or existing_occ.numero_ordem
+            existing_occ.numero_nota = _clamp_str(parsed_occ.numero_nota, 32) or existing_occ.numero_nota
+            existing_occ.numero_ordem = _clamp_str(parsed_occ.numero_ordem, 32) or existing_occ.numero_ordem
             if parsed_occ.titulo and parsed_occ.titulo != "(sem título)":
-                existing_occ.titulo = parsed_occ.titulo
+                existing_occ.titulo = _clamp_str(parsed_occ.titulo, 512) or "(sem título)"
             elif not existing_occ.titulo:
-                existing_occ.titulo = parsed_occ.titulo
-            existing_occ.status_ordem = parsed_occ.status_ordem or existing_occ.status_ordem
-            existing_occ.prioridade_sap = parsed_occ.prioridade_sap or existing_occ.prioridade_sap
-            existing_occ.tipo_ordem_sap = parsed_occ.tipo_ordem_sap or existing_occ.tipo_ordem_sap
+                existing_occ.titulo = _clamp_str(parsed_occ.titulo, 512) or "(sem título)"
+            existing_occ.status_ordem = _clamp_str(parsed_occ.status_ordem, 128) or existing_occ.status_ordem
+            existing_occ.prioridade_sap = _clamp_str(parsed_occ.prioridade_sap, 64) or existing_occ.prioridade_sap
+            existing_occ.tipo_ordem_sap = _clamp_str(parsed_occ.tipo_ordem_sap, 128) or existing_occ.tipo_ordem_sap
             existing_occ.data_abertura = parsed_occ.data_abertura or existing_occ.data_abertura
             existing_occ.hora_abertura = parsed_occ.hora_abertura or existing_occ.hora_abertura
             existing_occ.abertura_timestamp = parsed_occ.abertura_timestamp or existing_occ.abertura_timestamp
-            existing_occ.turno = parsed_occ.turno or existing_occ.turno
-            existing_occ.grupo_planejamento = parsed_occ.grupo_planejamento or existing_occ.grupo_planejamento
-            existing_occ.reportado_por_id = parsed_occ.reportado_por_id or existing_occ.reportado_por_id
-            existing_occ.reportado_por_nome = parsed_occ.reportado_por_nome or existing_occ.reportado_por_nome
+            existing_occ.turno = _clamp_str(parsed_occ.turno, 32) or existing_occ.turno
+            existing_occ.grupo_planejamento = _clamp_str(parsed_occ.grupo_planejamento, 32) or existing_occ.grupo_planejamento
+            existing_occ.reportado_por_id = _clamp_str(parsed_occ.reportado_por_id, 64) or existing_occ.reportado_por_id
+            existing_occ.reportado_por_nome = _clamp_str(parsed_occ.reportado_por_nome, 128) or existing_occ.reportado_por_nome
             if parsed_occ.especialidade and (parsed_occ.especialidade != "OUTRA" or not existing_occ.especialidade):
-                existing_occ.especialidade = parsed_occ.especialidade
-            existing_occ.posicao_funcional = parsed_occ.posicao_funcional or existing_occ.posicao_funcional
-            existing_occ.arvore_planta = parsed_occ.arvore_planta or existing_occ.arvore_planta
+                existing_occ.especialidade = _clamp_str(parsed_occ.especialidade, 32) or "OUTRA"
+            existing_occ.posicao_funcional = _clamp_str(parsed_occ.posicao_funcional, 128) or existing_occ.posicao_funcional
+            existing_occ.arvore_planta = _clamp_str(parsed_occ.arvore_planta, 32) or existing_occ.arvore_planta
             existing_occ.descricao_posicao_funcional = (
                 parsed_occ.descricao_posicao_funcional or existing_occ.descricao_posicao_funcional
             )
             existing_occ.descricao_curta_objeto = (
-                parsed_occ.descricao_curta_objeto or existing_occ.descricao_curta_objeto
+                _clamp_str(parsed_occ.descricao_curta_objeto, 512) or existing_occ.descricao_curta_objeto
             )
-            existing_occ.equipamento_codigo = parsed_occ.equipamento_codigo or existing_occ.equipamento_codigo
+            existing_occ.equipamento_codigo = _clamp_str(parsed_occ.equipamento_codigo, 64) or existing_occ.equipamento_codigo
             existing_occ.equipamento_descricao = (
-                parsed_occ.equipamento_descricao or existing_occ.equipamento_descricao
+                _clamp_str(parsed_occ.equipamento_descricao, 255) or existing_occ.equipamento_descricao
             )
             existing_occ.descricao_longa_notificacao = (
                 parsed_occ.descricao_longa_notificacao or existing_occ.descricao_longa_notificacao
@@ -391,8 +422,8 @@ async def _upsert_parsed_occurrence(
                     existing_occ.texto_confirmacao = (
                         f"{existing_occ.texto_confirmacao}\n{parsed_occ.texto_confirmacao}"
                     )
-            existing_occ.defeito = parsed_occ.defeito or existing_occ.defeito
-            existing_occ.causa = parsed_occ.causa or existing_occ.causa
+            existing_occ.defeito = _clamp_str(parsed_occ.defeito, 255) or existing_occ.defeito
+            existing_occ.causa = _clamp_str(parsed_occ.causa, 255) or existing_occ.causa
             if replace_sap_fields:
                 existing_occ.observacoes_objeto = parsed_occ.observacoes_objeto
             else:
@@ -410,7 +441,7 @@ async def _upsert_parsed_occurrence(
                 existing_occ.flag_relevante = True
             if parsed_occ.tem_jump_force is not None:
                 existing_occ.tem_jump_force = bool(existing_occ.tem_jump_force or parsed_occ.tem_jump_force)
-            existing_occ.jump_origem = parsed_occ.jump_origem or existing_occ.jump_origem
+            existing_occ.jump_origem = _clamp_str(parsed_occ.jump_origem, 32) or existing_occ.jump_origem
             existing_occ.detalhe_jump_tarefas = (
                 parsed_occ.detalhe_jump_tarefas or existing_occ.detalhe_jump_tarefas
             )
@@ -419,7 +450,7 @@ async def _upsert_parsed_occurrence(
                 and existing_occ.jump_retirado_em is None
                 and (existing_occ.jump_status is None or existing_occ.jump_status == "PENDENTE")
             ):
-                existing_occ.jump_status = parsed_occ.jump_status
+                existing_occ.jump_status = _clamp_str(parsed_occ.jump_status, 32)
 
             if parsed_occ.operacoes:
                 merged_ops: list[dict[str, str]] = list(existing_occ.operacoes or [])
@@ -456,9 +487,9 @@ async def _upsert_parsed_occurrence(
                             occurrence_id=existing_occ.id,
                             data_execucao=conf.data_execucao,
                             hora_execucao=conf.hora_execucao,
-                            centro_trabalho=conf.centro_trabalho,
-                            matricula=conf.matricula,
-                            nome_executante=conf.nome_executante,
+                            centro_trabalho=_clamp_str(conf.centro_trabalho, 64),
+                            matricula=_clamp_str(conf.matricula, 32),
+                            nome_executante=_clamp_str(conf.nome_executante, 128),
                             duracao_min=conf.duracao_min,
                         )
                         db.add(new_c)
@@ -494,8 +525,8 @@ async def _upsert_parsed_occurrence(
 
         existing_occ.search_text = build_search_text(existing_occ, merged_conf_rows)
         matched_unit = resolve_fl_to_unit(existing_occ.posicao_funcional, unit_rules) if unit_rules else None
-        existing_occ.operational_unit_id = matched_unit.id if matched_unit else None
-        existing_occ.area_operacional = matched_unit.code if matched_unit else None
+        existing_occ.operational_unit_id = _clamp_str(matched_unit.id, 36) if matched_unit else None
+        existing_occ.area_operacional = _clamp_str(matched_unit.code, 64) if matched_unit else None
 
         db.add(
             OccurrencePdfMapping(
@@ -522,35 +553,35 @@ async def _upsert_parsed_occurrence(
     matched_unit = resolve_fl_to_unit(parsed_occ.posicao_funcional, unit_rules) if unit_rules else None
     is_pane = bool(parsed_occ.teve_pane) or float(parsed_occ.duracao_pane_min or 0.0) > 0.0
     new_occ = Occurrence(
-        unique_sap_key=key,
-        tipo_ocorrencia=parsed_occ.tipo_ocorrencia,
-        numero_nota=parsed_occ.numero_nota,
-        numero_ordem=parsed_occ.numero_ordem,
-        titulo=parsed_occ.titulo,
-        status_ordem=parsed_occ.status_ordem,
-        prioridade_sap=parsed_occ.prioridade_sap,
-        tipo_ordem_sap=parsed_occ.tipo_ordem_sap,
+        unique_sap_key=_clamp_str(key, 64) or key[:64],
+        tipo_ocorrencia=_clamp_str(parsed_occ.tipo_ocorrencia, 32) or "CORRETIVA",
+        numero_nota=_clamp_str(parsed_occ.numero_nota, 32),
+        numero_ordem=_clamp_str(parsed_occ.numero_ordem, 32),
+        titulo=_clamp_str(parsed_occ.titulo, 512) or "(sem título)",
+        status_ordem=_clamp_str(parsed_occ.status_ordem, 128),
+        prioridade_sap=_clamp_str(parsed_occ.prioridade_sap, 64),
+        tipo_ordem_sap=_clamp_str(parsed_occ.tipo_ordem_sap, 128),
         data_abertura=parsed_occ.data_abertura,
         hora_abertura=parsed_occ.hora_abertura,
         abertura_timestamp=parsed_occ.abertura_timestamp,
-        turno=parsed_occ.turno,
-        grupo_planejamento=parsed_occ.grupo_planejamento,
-        reportado_por_id=parsed_occ.reportado_por_id,
-        reportado_por_nome=parsed_occ.reportado_por_nome,
-        especialidade=parsed_occ.especialidade,
-        posicao_funcional=parsed_occ.posicao_funcional,
-        arvore_planta=parsed_occ.arvore_planta,
-        operational_unit_id=matched_unit.id if matched_unit else None,
-        area_operacional=matched_unit.code if matched_unit else None,
+        turno=_clamp_str(parsed_occ.turno, 32),
+        grupo_planejamento=_clamp_str(parsed_occ.grupo_planejamento, 32),
+        reportado_por_id=_clamp_str(parsed_occ.reportado_por_id, 64),
+        reportado_por_nome=_clamp_str(parsed_occ.reportado_por_nome, 128),
+        especialidade=_clamp_str(parsed_occ.especialidade, 32) or "OUTRA",
+        posicao_funcional=_clamp_str(parsed_occ.posicao_funcional, 128),
+        arvore_planta=_clamp_str(parsed_occ.arvore_planta, 32),
+        operational_unit_id=_clamp_str(matched_unit.id, 36) if matched_unit else None,
+        area_operacional=_clamp_str(matched_unit.code, 64) if matched_unit else None,
         descricao_posicao_funcional=parsed_occ.descricao_posicao_funcional,
-        descricao_curta_objeto=parsed_occ.descricao_curta_objeto,
-        equipamento_codigo=parsed_occ.equipamento_codigo,
-        equipamento_descricao=parsed_occ.equipamento_descricao,
+        descricao_curta_objeto=_clamp_str(parsed_occ.descricao_curta_objeto, 512),
+        equipamento_codigo=_clamp_str(parsed_occ.equipamento_codigo, 64),
+        equipamento_descricao=_clamp_str(parsed_occ.equipamento_descricao, 255),
         descricao_longa_notificacao=parsed_occ.descricao_longa_notificacao,
         descricao_longa_ordem=parsed_occ.descricao_longa_ordem,
         texto_confirmacao=parsed_occ.texto_confirmacao,
-        defeito=parsed_occ.defeito,
-        causa=parsed_occ.causa,
+        defeito=_clamp_str(parsed_occ.defeito, 255),
+        causa=_clamp_str(parsed_occ.causa, 255),
         observacoes_objeto=parsed_occ.observacoes_objeto,
         inicio_avaria=parsed_occ.inicio_avaria,
         fim_avaria=parsed_occ.fim_avaria,
@@ -558,9 +589,9 @@ async def _upsert_parsed_occurrence(
         teve_pane=is_pane,
         duracao_pane_min=parsed_occ.duracao_pane_min,
         tem_jump_force=parsed_occ.tem_jump_force,
-        jump_origem=parsed_occ.jump_origem,
+        jump_origem=_clamp_str(parsed_occ.jump_origem, 32),
         detalhe_jump_tarefas=parsed_occ.detalhe_jump_tarefas,
-        jump_status=parsed_occ.jump_status or ("PENDENTE" if parsed_occ.tem_jump_force else None),
+        jump_status=_clamp_str(parsed_occ.jump_status, 32) or ("PENDENTE" if parsed_occ.tem_jump_force else None),
         hh_total_minutos=parsed_occ.hh_total_minutos,
         quantidade_executantes=parsed_occ.quantidade_executantes,
         primeira_confirmacao_em=conf_min,
@@ -584,9 +615,9 @@ async def _upsert_parsed_occurrence(
                 occurrence_id=new_occ.id,
                 data_execucao=conf.data_execucao,
                 hora_execucao=conf.hora_execucao,
-                centro_trabalho=conf.centro_trabalho,
-                matricula=conf.matricula,
-                nome_executante=conf.nome_executante,
+                centro_trabalho=_clamp_str(conf.centro_trabalho, 64),
+                matricula=_clamp_str(conf.matricula, 32),
+                nome_executante=_clamp_str(conf.nome_executante, 128),
                 duracao_min=conf.duracao_min,
             )
         )
@@ -614,7 +645,11 @@ async def _learn_locations_safe(db: AsyncSession, fl_items_to_learn: List[Dict[s
         return
     try:
         from app.services.functional_location_service import learn_functional_locations_batch
-        await learn_functional_locations_batch(db, fl_items_to_learn)
+
+        # Isolate tree learning in a savepoint so any concurrent UniqueViolation or constraint error
+        # never poisons the outer PostgreSQL transaction before commit().
+        async with db.begin_nested():
+            await learn_functional_locations_batch(db, fl_items_to_learn)
     except Exception as exc:
         log.warning("Failed to learn functional locations during ingestion: %s", exc)
 
@@ -678,7 +713,7 @@ async def ingest_pdf_file(
     all_warnings = ocr_warnings + extraction.warnings
 
     pdf_doc = PdfDocument(
-        filename=original_filename,
+        filename=_clamp_str(original_filename, 255) or original_filename[:255],
         file_hash_sha256=file_hash,
         storage_path=str(target_storage),
         ocr_storage_path=str(ocr_storage) if ocr_applied else None,
@@ -687,13 +722,22 @@ async def ingest_pdf_file(
         emitted_at=extraction.emitted_at,
         page_count=extraction.page_count,
         ocr_applied=ocr_applied,
-        ingestion_source=source,
+        ingestion_source=_clamp_str(source, 64) or "MANUAL",
         parse_warnings=all_warnings,
         page_sizes=extraction.page_sizes,
     )
     db.add(pdf_doc)
     try:
-        await db.flush()
+        try:
+            await db.flush()
+        except IntegrityError:
+            await db.rollback()
+            dup_race = await db.execute(select(PdfDocument).where(PdfDocument.file_hash_sha256 == file_hash))
+            existing_race = dup_race.scalar_one_or_none()
+            if existing_race:
+                _cleanup_partial_files()
+                return existing_race, 0, 0, "duplicate"
+            raise
 
         created_count = 0
         updated_count = 0
@@ -981,9 +1025,13 @@ async def apply_occurrence_filters(
         preset = p_res.scalar_one_or_none()
         if preset and preset.filter_payload:
             payload = preset.filter_payload
-            # Merge preset payload with caller filters (caller filters override if explicitly present)
+            caller_has_fl = "fl_prefixes" in filters and filters["fl_prefixes"] is not None
+            # Merge preset payload with caller filters (only fill missing/None keys;
+            # never overwrite explicit False, [], or empty overrides).
             for k, v in payload.items():
-                if k not in filters or filters[k] is None or filters[k] == "":
+                if k == "functional_locations_prefixes" and caller_has_fl:
+                    continue
+                if k not in filters or filters[k] is None:
                     filters[k] = v
 
     dt_start = parse_filter_datetime(filters.get("start"), is_end=False)
@@ -1100,25 +1148,27 @@ async def apply_occurrence_filters(
     if ordem:
         query = query.where(Occurrence.numero_ordem.ilike(f"%{ordem}%"))
 
-    fl_prefixes = parse_csv_param(filters.get("fl_prefixes") or filters.get("functional_locations_prefixes"))
+    raw_fl_prefixes = (
+        filters["fl_prefixes"]
+        if ("fl_prefixes" in filters and isinstance(filters["fl_prefixes"], list))
+        else (filters.get("fl_prefixes") or filters.get("functional_locations_prefixes"))
+    )
+    fl_prefixes = parse_csv_param(raw_fl_prefixes)
     if fl_prefixes:
         conditions = []
         for p in fl_prefixes:
             p_clean = p.strip()
             if not p_clean:
                 continue
-            if "%" in p_clean or "_" in p_clean:
-                pattern = p_clean
-            elif p_clean.upper().startswith("BT-") or p_clean.upper().startswith("BT/"):
-                pattern = f"{p_clean}%"
-            else:
-                pattern = f"%{p_clean}%"
-            conditions.append(
-                or_(
-                    Occurrence.posicao_funcional.ilike(pattern),
-                    Occurrence.arvore_planta.ilike(p_clean),
-                )
+            cond = build_fl_prefix_sql_condition(
+                Occurrence.posicao_funcional,
+                p_clean,
+                "prefix",
+                arvore_column=Occurrence.arvore_planta,
+                allow_non_bt_substring=True,
             )
+            if cond is not None:
+                conditions.append(cond)
         if conditions:
             query = query.where(or_(*conditions))
 
@@ -1130,12 +1180,39 @@ async def apply_occurrence_filters(
     if areas_op:
         areas_norm = [a.strip().upper() for a in areas_op if a and a.strip()]
         if areas_norm:
+            rules_res = await db.execute(
+                select(OperationalUnitRule)
+                .join(OperationalUnit, OperationalUnitRule.operational_unit_id == OperationalUnit.id)
+                .where(
+                    OperationalUnit.is_active.is_(True),
+                    func.upper(func.trim(OperationalUnit.code)).in_(areas_norm),
+                )
+            )
+            matched_rules = rules_res.scalars().all()
+            rule_conds = []
+            for r in matched_rules:
+                r_cond = build_fl_prefix_sql_condition(
+                    Occurrence.posicao_funcional,
+                    r.fl_pattern,
+                    r.match_type,
+                    allow_non_bt_substring=False,
+                )
+                if r_cond is not None:
+                    rule_conds.append(r_cond)
+
+            fallback_targets = [
+                func.upper(func.trim(Occurrence.arvore_planta)).in_(areas_norm),
+                *rule_conds,
+            ]
             query = query.where(
                 or_(
-                    func.upper(Occurrence.area_operacional).in_(areas_norm),
+                    func.upper(func.trim(Occurrence.area_operacional)).in_(areas_norm),
                     and_(
-                        Occurrence.area_operacional.is_(None),
-                        func.upper(Occurrence.arvore_planta).in_(areas_norm),
+                        or_(
+                            Occurrence.area_operacional.is_(None),
+                            func.trim(Occurrence.area_operacional) == "",
+                        ),
+                        or_(*fallback_targets),
                     ),
                 )
             )

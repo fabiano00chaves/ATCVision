@@ -39,6 +39,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
+import { normalizeFlPrefix, normalizeFlPrefixes } from '@/lib/presets'
 
 const UNIT_COLORS = [
   '#0ea5e9',
@@ -134,7 +135,7 @@ export function OperationalUnitsManager() {
 
   // Debounced live preview when typing a prefix rule
   useEffect(() => {
-    const clean = patternInput.trim()
+    const clean = normalizeFlPrefix(patternInput)
     if (attachTab !== 'prefix' || !clean || !selectedUnit) {
       setPreviewResult(null)
       return
@@ -261,18 +262,19 @@ export function OperationalUnitsManager() {
   }
 
   const handleAttachTreeSelection = async () => {
-    if (!selectedUnit || treeSelectedCodes.length === 0) return
+    const normalizedCodes = normalizeFlPrefixes(treeSelectedCodes)
+    if (!selectedUnit || normalizedCodes.length === 0) return
     setSavingRules(true)
     try {
       await operationalUnitsApi.addRules(
         selectedUnit.id,
-        treeSelectedCodes.map((code) => ({
+        normalizedCodes.map((code) => ({
           fl_pattern: code,
           match_type: treeMatchType,
           priority: treeMatchType === 'exact' ? 10 : 0,
         }))
       )
-      toast.success(`${treeSelectedCodes.length} regra(s) vinculada(s) a ${selectedUnit.code}!`)
+      toast.success(`${normalizedCodes.length} regra(s) vinculada(s) a ${selectedUnit.code}!`)
       setTreeSelectedCodes([])
       await Promise.all([loadUnits(selectedUnit.id), invalidateAll()])
     } catch (err: any) {
@@ -284,18 +286,19 @@ export function OperationalUnitsManager() {
 
   const handleAddPrefixRule = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!selectedUnit || !patternInput.trim()) return
+    const normalizedPattern = normalizeFlPrefix(patternInput)
+    if (!selectedUnit || !normalizedPattern) return
     setSavingRules(true)
     try {
       await operationalUnitsApi.addRules(selectedUnit.id, [
         {
-          fl_pattern: patternInput.trim().toUpperCase(),
+          fl_pattern: normalizedPattern,
           match_type: patternMatchType,
           priority: patternMatchType === 'exact' ? 10 : 0,
           notes: patternNotes.trim() || null,
         },
       ])
-      toast.success(`Regra "${patternInput.trim().toUpperCase()}" adicionada em ${selectedUnit.code}`)
+      toast.success(`Regra "${normalizedPattern}" adicionada em ${selectedUnit.code}`)
       setPatternInput('')
       setPatternNotes('')
       setPreviewResult(null)
@@ -309,14 +312,7 @@ export function OperationalUnitsManager() {
 
   const handleAddBatchRules = async () => {
     if (!selectedUnit || !batchText.trim()) return
-    const items = Array.from(
-      new Set(
-        batchText
-          .split(/[\r\n,;]+/)
-          .map((s) => s.trim().toUpperCase())
-          .filter(Boolean)
-      )
-    )
+    const items = normalizeFlPrefixes(batchText.split(/[\r\n,;]+/))
     if (items.length === 0) return
     setSavingRules(true)
     try {

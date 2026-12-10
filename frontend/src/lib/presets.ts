@@ -15,12 +15,25 @@ export const PRESET_CONTROLLED_KEYS = [
   'only_analyze',
 ] as const
 
+/** Normalize a functional location prefix/code by trimming, uppercasing, and stripping trailing separators. */
+export function normalizeFlPrefix(code: string): string {
+  return code.trim().toUpperCase().replace(/[-/]+$/, '')
+}
+
+/** Normalize and deduplicate a list of functional location prefixes/codes. */
+export function normalizeFlPrefixes(codes: readonly string[]): string[] {
+  return Array.from(new Set(codes.map(normalizeFlPrefix).filter(Boolean)))
+}
+
 /** Translate a preset payload into shared OccurrenceFilters fields. */
 export function presetToFilters(preset: Preset | null | undefined): OccurrenceFilters {
   if (!preset) return {}
   const p = preset.filter_payload || {}
   const out: OccurrenceFilters = { preset_id: preset.id }
-  if (p.functional_locations_prefixes?.length) out.fl_prefixes = p.functional_locations_prefixes
+  if (p.functional_locations_prefixes?.length) {
+    const normalized = normalizeFlPrefixes(p.functional_locations_prefixes)
+    if (normalized.length) out.fl_prefixes = normalized
+  }
   if (p.arvores?.length) out.arvores = p.arvores
   if (p.areas_operacionais?.length) out.areas_operacionais = p.areas_operacionais
   if (p.specialties?.length) out.specialties = p.specialties

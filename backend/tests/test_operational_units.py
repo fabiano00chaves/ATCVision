@@ -543,3 +543,188 @@ def test_alembic_upgrade_head_idempotent_after_create_all(tmp_path: Path, monkey
             "show_kpis",
             "hide_empty_fields",
         }.issubset(rt_cols)
+
+
+@pytest.mark.asyncio
+async def test_tree_prefix_underscore_trailing_dash_and_dynamic_area_rules_with_presets(client: AsyncClient):
+    """Regression test for quick filters & tree prefix child omission:
+    - Trailing '-' and '/' normalization in operational unit rules & fl_prefixes
+    - Literal '_' in FL codes (e.g. BT-ST-SLM1_AREA) must NOT suppress trailing '%' or match unrelated chars
+    - Deep descendants (BT-ST-SLM1-01 -> BT-ST-SLM1-01-04-02-01-04) always match
+    - Preset CRUD persists areas_operacionais and filters match unsynced NULL/'' area_operacional via active rules
+    """
+    from app.db.models import FilterPreset
+
+    # 1. Trailing '-' and '/' normalization in rule_matches_fl
+    assert rule_matches_fl("BT-ST-SLM1-01-04-02-01-04", "BT-ST-SLM1-01-", "prefix") is True
+    assert rule_matches_fl("BT/ST/SLM1/01/04/02", "BT-ST-SLM1-01/", "prefix") is True
+    assert rule_matches_fl("BT-ST-SLM1-01", "BT-ST-SLM1-01-", "prefix") is True
+    assert rule_matches_fl("BT-ST-SLM1-10-01", "BT-ST-SLM1-1-", "prefix") is False
+
+    login_resp = await client.post(
+        "/api/v1/auth/login",
+        json={"email": settings.ADMIN_EMAIL, "password": settings.ADMIN_PASSWORD},
+        headers={"X-ATC-Client": "web"},
+    )
+    assert login_resp.status_code == 200
+    cookies = login_resp.cookies
+    headers = {"X-ATC-Client": "web"}
+
+    # 2. Seed operational unit + unsynced NULL / '' occurrences + literal '_' FLs
+    async with TestSessionLocal() as db:
+        unit = OperationalUnit(
+            code="AREA_TREE_TEST",
+            name="Área Árvore Teste",
+            color="#0ea5e9",
+            sort_order=50,
+            is_active=True,
+        )
+        db.add(unit)
+        await db.flush()
+        db.add(
+            OperationalUnitRule(
+                operational_unit_id=unit.id,
+                fl_pattern="BT-ST-SLM1-01-",
+                match_type="prefix",
+                priority=10,
+            )
+        )
+        db.add(
+            OperationalUnitRule(
+                operational_unit_id=unit.id,
+                fl_pattern="BT-ST-SLM1_SUB",
+                match_type="prefix",
+                priority=10,
+            )
+        )
+
+        # Unsynced occurrences (area_operacional is None or "") directly below tree nodes
+        db.add_all(
+            [
+                Occurrence(
+                    unique_sap_key="TREE-DEEP-CHILD",
+                    tipo_ocorrencia="CORRETIVA",
+                    numero_nota="930000000001",
+                    numero_ordem="830000000001",
+                    titulo="DEEP-CHILD-MATCH",
+                    arvore_planta="SLM1",
+                    posicao_funcional="BT-ST-SLM1-01-04-02-01-04",
+                    area_operacional=None,
+                    data_abertura=date(2026, 12, 7),
+                    abertura_timestamp=datetime(2026, 12, 7, 8, 0),
+                    flag_relevante=False,
+                ),
+                Occurrence(
+                    unique_sap_key="TREE-EMPTY-AREA",
+                    tipo_ocorrencia="CORRETIVA",
+                    numero_nota="930000000002",
+                    numero_ordem="830000000002",
+                    titulo="EMPTY-AREA-SLASH-CHILD",
+                    arvore_planta="SLM1",
+                    posicao_funcional="BT/ST/SLM1/01/05/01",
+                    area_operacional="   ",
+                    data_abertura=date(2026, 12, 7),
+                    abertura_timestamp=datetime(2026, 12, 7, 9, 0),
+                    flag_relevante=True,
+                ),
+                Occurrence(
+                    unique_sap_key="TREE-UNDERSCORE-CHILD",
+                    tipo_ocorrencia="CORRETIVA",
+                    numero_nota="930000000003",
+                    numero_ordem="830000000003",
+                    titulo="UNDERSCORE-CHILD-MATCH",
+                    arvore_planta="SLM1",
+                    posicao_funcional="BT-ST-SLM1_SUB-02-01",
+                    area_operacional=None,
+                    data_abertura=date(2026, 12, 7),
+                    abertura_timestamp=datetime(2026, 12, 7, 10, 0),
+                ),
+                Occurrence(
+                    unique_sap_key="TREE-UNDERSCORE-DECOY",
+                    tipo_ocorrencia="CORRETIVA",
+                    numero_nota="930000000004",
+                    numero_ordem="830000000004",
+                    titulo="UNDERSCORE-DECOY-MUST-NOT-MATCH",
+                    arvore_planta="SLM1",
+                    posicao_funcional="BT-ST-SLM1XSUB-02-01",
+                    area_operacional=None,
+                    data_abertura=date(2026, 12, 7),
+                    abertura_timestamp=datetime(2026, 12, 7, 11, 0),
+                ),
+            ]
+        )
+        await db.commit()
+
+    # 3. fl_prefixes with literal '_' must escape '_' and match descendants
+    r_under = await client.get(
+        "/api/v1/occurrences",
+        params={"fl_prefixes": "BT-ST-SLM1_SUB", "limit": 50},
+        cookies=cookies,
+    )
+    assert r_under.status_code == 200
+    titles_under = {it["titulo"] for it in r_under.json()["items"]}
+    assert "UNDERSCORE-CHILD-MATCH" in titles_under
+    assert "UNDERSCORE-DECOY-MUST-NOT-MATCH" not in titles_under
+
+    # 4. fl_prefixes with trailing '-' matches deep child BT-ST-SLM1-01-04-02-01-04 and slash child
+    r_tree = await client.get(
+        "/api/v1/occurrences",
+        params={"fl_prefixes": "BT-ST-SLM1-01-", "limit": 50},
+        cookies=cookies,
+    )
+    assert r_tree.status_code == 200
+    titles_tree = {it["titulo"] for it in r_tree.json()["items"]}
+    assert {"DEEP-CHILD-MATCH", "EMPTY-AREA-SLASH-CHILD"}.issubset(titles_tree)
+
+    # 5. Filter by areas_operacionais without prior sync matches NULL & whitespace-empty rows via active rules
+    r_area = await client.get(
+        "/api/v1/occurrences",
+        params={"areas_operacionais": "AREA_TREE_TEST", "limit": 50},
+        cookies=cookies,
+    )
+    assert r_area.status_code == 200
+    titles_area = {it["titulo"] for it in r_area.json()["items"]}
+    assert {"DEEP-CHILD-MATCH", "EMPTY-AREA-SLASH-CHILD", "UNDERSCORE-CHILD-MATCH"}.issubset(titles_area)
+    assert "UNDERSCORE-DECOY-MUST-NOT-MATCH" not in titles_area
+
+    # 6. Preset CRUD retains areas_operacionais and supports preset_id filtering + explicit overrides
+    r_create = await client.post(
+        "/api/v1/presets",
+        json={
+            "name": "Preset Área Dinâmica",
+            "filter_payload": {
+                "areas_operacionais": ["AREA_TREE_TEST"],
+                "only_relevant": True,
+            },
+        },
+        cookies=cookies,
+        headers=headers,
+    )
+    assert r_create.status_code == 201
+    preset_data = r_create.json()
+    assert preset_data["filter_payload"]["areas_operacionais"] == ["AREA_TREE_TEST"]
+    preset_id = preset_data["id"]
+
+    # Calling with preset_id applies only_relevant=True + areas_operacionais
+    r_preset = await client.get(
+        "/api/v1/occurrences",
+        params={"preset_id": preset_id, "limit": 50},
+        cookies=cookies,
+    )
+    assert r_preset.status_code == 200
+    titles_preset = {it["titulo"] for it in r_preset.json()["items"]}
+    assert "EMPTY-AREA-SLASH-CHILD" in titles_preset
+    assert "DEEP-CHILD-MATCH" not in titles_preset
+
+    # Explicit only_relevant=false overrides preset's only_relevant=True cleanly
+    r_preset_override = await client.get(
+        "/api/v1/occurrences",
+        params={"preset_id": preset_id, "only_relevant": "false", "limit": 50},
+        cookies=cookies,
+    )
+    assert r_preset_override.status_code == 200
+    titles_override = {it["titulo"] for it in r_preset_override.json()["items"]}
+    assert {"DEEP-CHILD-MATCH", "EMPTY-AREA-SLASH-CHILD", "UNDERSCORE-CHILD-MATCH"}.issubset(titles_override)
+
+    await client.delete(f"/api/v1/presets/{preset_id}", cookies=cookies, headers=headers)
+

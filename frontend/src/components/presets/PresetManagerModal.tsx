@@ -36,6 +36,8 @@ import {
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { ARVORES } from '@/lib/labels'
+import { useOperationalUnits } from '@/hooks/useOperationalUnits'
+import { normalizeFlPrefixes } from '@/lib/presets'
 
 export interface PresetManagerModalProps {
   open: boolean
@@ -105,13 +107,16 @@ export function PresetManagerModal({
   const [isDefault, setIsDefault] = useState(false)
 
   // Filter Payload states
+  const operationalUnits = useOperationalUnits()
   const [pflist, setPflist] = useState<string[]>([])
+  const [areasOperacionais, setAreasOperacionais] = useState<string[]>([])
   const [arvores, setArvores] = useState<string[]>([])
   const [specialties, setSpecialties] = useState<Especialidade[]>([])
   const [onlyPane, setOnlyPane] = useState(false)
   const [onlyJump, setOnlyJump] = useState(false)
   const [onlyRelevant, setOnlyRelevant] = useState(false)
   const [onlyAnalyze, setOnlyAnalyze] = useState(false)
+  const [preservedPayload, setPreservedPayload] = useState<Record<string, unknown>>({})
 
   const [saving, setSaving] = useState(false)
 
@@ -136,13 +141,26 @@ export function PresetManagerModal({
       setIsDefault(targetPreset.is_default ?? false)
 
       const payload = targetPreset.filter_payload || {}
+      const {
+        functional_locations_prefixes: _flp,
+        areas_operacionais: _ao,
+        arvores: _arv,
+        specialties: _esp,
+        only_pane: _op,
+        only_jump: _oj,
+        only_relevant: _or,
+        only_analyze: _oa,
+        ...extraFields
+      } = payload
       setPflist(payload.functional_locations_prefixes || [])
+      setAreasOperacionais(payload.areas_operacionais || [])
       setArvores(payload.arvores || [])
       setSpecialties(payload.specialties || [])
       setOnlyPane(!!payload.only_pane)
       setOnlyJump(!!payload.only_jump)
       setOnlyRelevant(!!payload.only_relevant)
       setOnlyAnalyze(!!payload.only_analyze)
+      setPreservedPayload(extraFields)
     } else {
       // Defaults for new preset
       setName('')
@@ -151,12 +169,14 @@ export function PresetManagerModal({
       setShowInQuickbar(true)
       setIsDefault(false)
       setPflist([])
+      setAreasOperacionais([])
       setArvores([])
       setSpecialties([])
       setOnlyPane(false)
       setOnlyJump(false)
       setOnlyRelevant(false)
       setOnlyAnalyze(false)
+      setPreservedPayload({})
     }
   }
 
@@ -234,7 +254,9 @@ export function PresetManagerModal({
       show_in_quickbar: showInQuickbar,
       sort_order: editingPreset?.sort_order ?? 10,
       filter_payload: {
-        functional_locations_prefixes: pflist,
+        ...preservedPayload,
+        functional_locations_prefixes: normalizeFlPrefixes(pflist),
+        areas_operacionais: areasOperacionais,
         arvores,
         specialties,
         only_pane: onlyPane,
@@ -277,7 +299,10 @@ export function PresetManagerModal({
       pf.toLowerCase().includes(q)
     )
     const arvMatch = p.filter_payload?.arvores?.some((a) => a.toLowerCase().includes(q))
-    return nameMatch || pfMatch || arvMatch
+    const areaMatch = p.filter_payload?.areas_operacionais?.some((a) =>
+      a.toLowerCase().includes(q)
+    )
+    return nameMatch || pfMatch || arvMatch || areaMatch
   })
 
   return (
@@ -312,7 +337,7 @@ export function PresetManagerModal({
               <Input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Buscar foco por nome, Posição Funcional ou árvore..."
+                placeholder="Buscar foco por nome, Posição Funcional, área ou árvore..."
                 className="h-8 pl-8 text-xs bg-muted/20"
               />
               {search && (
@@ -408,6 +433,11 @@ export function PresetManagerModal({
                             {pflist.length > 0 && (
                               <span className="font-mono text-primary font-bold bg-primary/10 border border-primary/20 px-1.5 py-0.2 rounded truncate max-w-[340px]">
                                 PF ({pflist.length}): {pflist.join(', ')}
+                              </span>
+                            )}
+                            {(payload.areas_operacionais?.length ?? 0) > 0 && (
+                              <span className="font-mono text-sky-700 dark:text-sky-300 font-bold bg-sky-500/10 border border-sky-500/20 px-1.5 py-0.2 rounded">
+                                Áreas: {payload.areas_operacionais!.join(', ')}
                               </span>
                             )}
                             {arvores.length > 0 && (
@@ -621,10 +651,66 @@ export function PresetManagerModal({
                 </div>
                 <FunctionalLocationInput
                   value={pflist}
-                  onChange={setPflist}
+                  onChange={(next) => setPflist(normalizeFlPrefixes(next))}
                   placeholder="Ex: BT-ST-SLM1, BT-ST-BOF1... (Enter para adicionar)"
                 />
               </div>
+
+              {/* Áreas Operacionais */}
+              {(operationalUnits.length > 0 || areasOperacionais.length > 0) && (
+                <div className="p-3 rounded-lg border bg-card space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="font-semibold text-[11px] block text-foreground">
+                      Áreas Operacionais (Unidades Configuradas)
+                    </label>
+                    <span className="text-[10px] text-muted-foreground">
+                      Inclui todas as ocorrências vinculadas às sub-árvores da área
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {Array.from(
+                      new Set([
+                        ...operationalUnits.map((u) => u.code),
+                        ...areasOperacionais,
+                      ])
+                    ).map((code) => {
+                      const unit = operationalUnits.find((u) => u.code === code)
+                      const selected = areasOperacionais.includes(code)
+                      return (
+                        <button
+                          key={code}
+                          type="button"
+                          onClick={() =>
+                            setAreasOperacionais((prev) =>
+                              prev.includes(code) ? prev.filter((x) => x !== code) : [...prev, code]
+                            )
+                          }
+                          className={cn(
+                            'inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-mono font-medium border transition-colors cursor-pointer',
+                            selected
+                              ? 'bg-sky-600 text-white border-sky-700 font-bold'
+                              : 'bg-background hover:bg-muted text-muted-foreground border-border'
+                          )}
+                          title={unit ? `${unit.code} — ${unit.name}` : code}
+                        >
+                          {unit && (
+                            <span
+                              className="size-2 rounded-full shrink-0"
+                              style={{ backgroundColor: selected ? '#ffffff' : unit.color || '#0ea5e9' }}
+                            />
+                          )}
+                          <span>{code}</span>
+                          {unit?.name && (
+                            <span className="font-sans text-[10px] opacity-85 truncate max-w-[140px]">
+                              ({unit.name})
+                            </span>
+                          )}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* Árvores e Especialidades */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

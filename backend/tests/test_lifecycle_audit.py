@@ -752,3 +752,151 @@ async def test_ingest_consolidation_nota_to_ordem_and_confirmation_merge():
         for p in (p1_path, p2_path):
             if p.exists():
                 p.unlink()
+
+
+@pytest.mark.asyncio
+async def test_learn_locations_savepoint_string_clamping_and_key_collision_guard(monkeypatch: pytest.MonkeyPatch):
+    """Regression test for PostgreSQL record processing failures:
+    1. _learn_locations_safe isolates DB errors via savepoint so outer ingest/reprocess commit succeeds.
+    2. Oversized extracted strings are clamped to SQL model String(N) limits.
+    3. Nota->Ordem unique_sap_key upgrade avoids collision when another row already owns target Ordem key.
+    """
+    import tempfile
+    from datetime import date, time
+    from pathlib import Path
+
+    import pymupdf as fitz
+
+    from app.db.models import OccurrenceConfirmation
+    from app.services import functional_location_service as fl_srv
+    from app.services.occurrence_service import _upsert_parsed_occurrence, ingest_pdf_file
+    from app.services.pdf_extractor import ParsedConfirmation, ParsedOccurrence
+    from tests.conftest import TestSessionLocal
+
+    async def _boom_learn(*args, **kwargs):
+        raise RuntimeError("simulated DB failure during FL tree learn")
+
+    monkeypatch.setattr(fl_srv, "learn_functional_locations_batch", _boom_learn)
+
+    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
+        pdf_path = Path(tf.name)
+
+    try:
+        doc = fitz.open()
+        pg = doc.new_page(width=595, height=842)
+        pg.insert_text((42, 40), "Manut.Corr.-Mau func 900005998877 FALHA SAVEPOINT FL", fontsize=8.5)
+        pg.insert_text((42, 55), "Data da abertura: 07.12.2026  Creation Time : 10:00:00  Turno : Turno A", fontsize=8.5)
+        pg.insert_text((42, 70), "Posição funcional : BT-ST-SLM1-01-04-02-01-04", fontsize=8.5)
+        doc.save(str(pdf_path))
+        doc.close()
+
+        async with TestSessionLocal() as db:
+            # 1. Ingestion must succeed despite _learn_locations_safe exception
+            pdf_doc, c, u, st = await ingest_pdf_file(db, pdf_path, "savepoint_test.pdf", source="TEST")
+            assert st == "created" and c == 1 and u == 0
+
+            res_occ = await db.execute(select(Occurrence).where(Occurrence.numero_nota == "900005998877"))
+            saved_occ = res_occ.scalar_one()
+            assert saved_occ.posicao_funcional == "BT-ST-SLM1-01-04-02-01-04"
+
+            # 2. Pre-existing Ordem row colliding on target key + Nota-only row matching by numero_nota
+            existing_ordem = Occurrence(
+                unique_sap_key="900040998888",
+                tipo_ocorrencia="CORRETIVA",
+                numero_nota=None,
+                numero_ordem="900040998888",
+                titulo="ORDEM JA EXISTENTE",
+            )
+            db.add(existing_ordem)
+            nota_only = Occurrence(
+                unique_sap_key="N900005998888",
+                tipo_ocorrencia="CORRETIVA",
+                numero_nota="900005998888",
+                numero_ordem=None,
+                titulo="NOTA ANTIGA",
+            )
+            db.add(nota_only)
+            await db.flush()
+
+            parsed_oversized = ParsedOccurrence(
+                tipo_ocorrencia="CORRETIVA",
+                numero_nota="900005998888",
+                numero_ordem="900040998888",
+                titulo="T" * 700,
+                status_ordem="S" * 200,
+                prioridade_sap="P" * 100,
+                tipo_ordem_sap="O" * 200,
+                turno="TURNO_" * 15,
+                grupo_planejamento="GP_" * 20,
+                reportado_por_id="ID_" * 40,
+                reportado_por_nome="NOME_" * 50,
+                especialidade="ELETRICA_LONGA_" * 5,
+                posicao_funcional="BT-ST-" + ("X" * 200),
+                arvore_planta="ARVORE_" * 10,
+                descricao_curta_objeto="DESC_" * 200,
+                equipamento_codigo="EQ_" * 40,
+                equipamento_descricao="EQDESC_" * 60,
+                defeito="DEF_" * 100,
+                causa="CAUSA_" * 100,
+                confirmations=[
+                    ParsedConfirmation(
+                        data_execucao=date(2026, 12, 7),
+                        hora_execucao=time(12, 0),
+                        centro_trabalho="CT_" * 40,
+                        matricula="MAT_" * 20,
+                        nome_executante="EXEC_" * 50,
+                        duracao_min=30,
+                    )
+                ],
+            )
+            fl_items: list[dict] = []
+            c_inc, u_inc = await _upsert_parsed_occurrence(
+                db, pdf_doc, parsed_oversized, fl_items, replace_sap_fields=True
+            )
+            assert (c_inc, u_inc) == (0, 1)
+            await db.commit()
+
+            await db.refresh(existing_ordem)
+            await db.refresh(nota_only)
+            # Nota-only row kept intact without UNIQUE(unique_sap_key) violation; Ordem row clamped cleanly
+            assert nota_only.unique_sap_key == "N900005998888"
+            assert existing_ordem.unique_sap_key == "900040998888"
+            assert len(existing_ordem.titulo) == 512
+            assert len(existing_ordem.status_ordem or "") == 128
+            assert len(existing_ordem.prioridade_sap or "") == 64
+            assert len(existing_ordem.turno or "") == 32
+            assert len(existing_ordem.posicao_funcional or "") == 128
+            assert len(existing_ordem.defeito or "") == 255
+
+            conf_res = await db.execute(
+                select(OccurrenceConfirmation).where(OccurrenceConfirmation.occurrence_id == existing_ordem.id)
+            )
+            conf_saved = conf_res.scalar_one()
+            assert len(conf_saved.centro_trabalho or "") == 64
+            assert len(conf_saved.matricula or "") == 32
+            assert len(conf_saved.nome_executante or "") == 128
+
+            # 3. Verify explicit Nota->Ordem collision guard if _find_existing_occurrence yields nota_only
+            from sqlalchemy.orm import selectinload
+            from app.services import occurrence_service as occ_srv
+
+            async def _return_nota_only(db_arg, *_args, **_kwargs):
+                res_n = await db_arg.execute(
+                    select(Occurrence)
+                    .options(selectinload(Occurrence.confirmations), selectinload(Occurrence.mappings))
+                    .where(Occurrence.id == nota_only.id)
+                )
+                return res_n.scalar_one()
+
+            monkeypatch.setattr(occ_srv, "_find_existing_occurrence", _return_nota_only)
+            c_col, u_col = await _upsert_parsed_occurrence(
+                db, pdf_doc, parsed_oversized, fl_items, replace_sap_fields=False
+            )
+            assert (c_col, u_col) == (0, 1)
+            await db.commit()
+            await db.refresh(nota_only)
+            assert nota_only.unique_sap_key == "N900005998888"
+    finally:
+        if pdf_path.exists():
+            pdf_path.unlink()
+

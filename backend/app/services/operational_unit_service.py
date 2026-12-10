@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Sequence, Tuple
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -9,11 +9,58 @@ from app.db.models import Occurrence, OperationalUnit, OperationalUnitRule
 
 
 def normalize_fl_code(value: Optional[str]) -> str:
-    return (value or "").strip().upper()
+    s = (value or "").strip().upper()
+    if not s:
+        return ""
+    s = " ".join(s.split()).replace("/", "-")
+    while "--" in s:
+        s = s.replace("--", "-")
+    return s.rstrip("-.,;:")
+
+
+def escape_like(value: str) -> str:
+    """Escapes SQL LIKE wildcards (\\, %, _) so literal underscores/percents match literally."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def build_fl_prefix_sql_condition(
+    column: Any,
+    raw_pattern: str,
+    match_type: str = "prefix",
+    *,
+    arvore_column: Any = None,
+    allow_non_bt_substring: bool = False,
+) -> Any:
+    """Builds a segment-safe SQL condition matching an FL node and all descendants below it."""
+    norm = normalize_fl_code(raw_pattern)
+    if not norm:
+        return None
+    norm_col = func.replace(func.upper(func.trim(column)), "/", "-")
+    mtype = (match_type or "prefix").strip().lower()
+    if mtype == "exact":
+        return norm_col == norm
+
+    escaped = escape_like(norm)
+    clauses = [
+        norm_col == norm,
+        norm_col.like(f"{escaped}-%", escape="\\"),
+    ]
+    if arvore_column is not None:
+        clauses.append(func.upper(func.trim(arvore_column)) == norm)
+    if allow_non_bt_substring and not norm.startswith("BT-"):
+        clauses.append(norm_col.like(f"%{escaped}%", escape="\\"))
+    return or_(*clauses)
 
 
 def normalize_unit_code(value: str) -> str:
     return (value or "").strip().upper()
+
+
+def _clamp_str(value: Optional[str], max_len: int) -> Optional[str]:
+    if value is None:
+        return None
+    s = str(value)
+    return s[:max_len] if len(s) > max_len else s
 
 
 def rule_matches_fl(fl_code: Optional[str], fl_pattern: str, match_type: str = "prefix") -> bool:
@@ -206,8 +253,8 @@ async def sync_occurrences_operational_units(
 
     for occ in occurrences:
         unit = resolve_fl_to_unit(occ.posicao_funcional, unit_rules)
-        target_id = unit.id if unit else None
-        target_code = unit.code if unit else None
+        target_id = _clamp_str(unit.id, 36) if unit else None
+        target_code = _clamp_str(unit.code, 64) if unit else None
 
         if target_id is not None:
             assigned_count += 1

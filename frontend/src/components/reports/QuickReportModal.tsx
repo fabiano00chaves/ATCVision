@@ -287,6 +287,7 @@ export function QuickReportModal({ open, onOpenChange }: QuickReportModalProps) 
   const computedFilters = useMemo<OccurrenceFilters>(() => {
     const base: OccurrenceFilters = selectedPreset ? presetToFilters(selectedPreset) : {}
     if (ignoreTriage) {
+      delete base.preset_id
       delete base.only_relevant
       delete base.only_analyze
     }

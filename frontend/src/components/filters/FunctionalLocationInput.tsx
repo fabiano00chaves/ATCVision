@@ -17,6 +17,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
+import { normalizeFlPrefix, normalizeFlPrefixes } from '@/lib/presets'
 import { functionalLocationsApi } from '@/api'
 import type { FunctionalLocationNode } from '@/api/types'
 import { FunctionalLocationTreeModal } from '@/components/functional-locations/FunctionalLocationTreeModal'
@@ -99,14 +100,11 @@ export function FunctionalLocationInput({
     const raw = (textToAdd !== undefined ? textToAdd : inputValue).trim()
     if (!raw) return
 
-    const tokens = raw
-      .split(/[,;\n\r\t]+/)
-      .map((t) => t.trim().toUpperCase())
-      .filter((t) => t.length > 0)
+    const tokens = normalizeFlPrefixes(raw.split(/[,;\n\r\t]+/))
 
     if (tokens.length === 0) return
 
-    const next = Array.from(new Set([...value, ...tokens]))
+    const next = normalizeFlPrefixes([...value, ...tokens])
     onChange(next)
     setInputValue('')
     setShowSuggestions(false)
@@ -138,17 +136,14 @@ export function FunctionalLocationInput({
   const handleProcessBulkPaste = () => {
     if (!pasteText.trim()) return
 
-    const tokens = pasteText
-      .split(/[,;\n\r\t]+/)
-      .map((t) => t.trim().toUpperCase())
-      .filter((t) => t.length > 0)
+    const tokens = normalizeFlPrefixes(pasteText.split(/[,;\n\r\t]+/))
 
     if (tokens.length === 0) {
       toast.error('Nenhuma posição funcional válida encontrada no texto')
       return
     }
 
-    const next = Array.from(new Set([...value, ...tokens]))
+    const next = normalizeFlPrefixes([...value, ...tokens])
     const addedCount = next.length - value.length
     onChange(next)
     setPasteText('')
@@ -371,7 +366,7 @@ export function FunctionalLocationInput({
         open={treeModalOpen}
         onOpenChange={setTreeModalOpen}
         value={value}
-        onApply={(newSelection) => onChange(newSelection)}
+        onApply={(newSelection) => onChange(normalizeFlPrefixes(newSelection))}
         arvorePlantaFilter={arvorePlantaFilter}
       />
     </div>

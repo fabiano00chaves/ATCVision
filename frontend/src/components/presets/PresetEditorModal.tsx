@@ -33,6 +33,7 @@ import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { ARVORES } from '@/lib/labels'
 import { useOperationalUnits } from '@/hooks/useOperationalUnits'
+import { normalizeFlPrefixes } from '@/lib/presets'
 
 interface PresetEditorModalProps {
   open: boolean
@@ -90,6 +91,7 @@ export function PresetEditorModal({
   const [onlyJump, setOnlyJump] = useState(false)
   const [onlyRelevant, setOnlyRelevant] = useState(false)
   const [onlyAnalyze, setOnlyAnalyze] = useState(false)
+  const [preservedPayload, setPreservedPayload] = useState<Record<string, unknown>>({})
 
   const [saving, setSaving] = useState(false)
 
@@ -103,6 +105,17 @@ export function PresetEditorModal({
         setIsDefault(presetToEdit.is_default ?? false)
 
         const payload = presetToEdit.filter_payload || {}
+        const {
+          functional_locations_prefixes: _flp,
+          arvores: _arv,
+          areas_operacionais: _ao,
+          specialties: _esp,
+          only_pane: _op,
+          only_jump: _oj,
+          only_relevant: _or,
+          only_analyze: _oa,
+          ...extraFields
+        } = payload
         setPflist(payload.functional_locations_prefixes || [])
         setArvores(payload.arvores || [])
         setAreasOperacionais(payload.areas_operacionais || [])
@@ -111,6 +124,7 @@ export function PresetEditorModal({
         setOnlyJump(!!payload.only_jump)
         setOnlyRelevant(!!payload.only_relevant)
         setOnlyAnalyze(!!payload.only_analyze)
+        setPreservedPayload(extraFields)
       } else {
         // Reset defaults
         setName('')
@@ -126,6 +140,7 @@ export function PresetEditorModal({
         setOnlyJump(false)
         setOnlyRelevant(false)
         setOnlyAnalyze(false)
+        setPreservedPayload({})
       }
     }
   }, [open, presetToEdit])
@@ -164,7 +179,8 @@ export function PresetEditorModal({
       show_in_quickbar: showInQuickbar,
       sort_order: presetToEdit?.sort_order ?? 10,
       filter_payload: {
-        functional_locations_prefixes: pflist,
+        ...preservedPayload,
+        functional_locations_prefixes: normalizeFlPrefixes(pflist),
         arvores,
         areas_operacionais: areasOperacionais,
         specialties,

@@ -33,6 +33,12 @@ import {
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { ARVORES } from '@/lib/labels'
+import { presetPayloadFromFilters } from '@/api/filters'
+import {
+  PREFERRED_PRESET_KEY,
+  applyPresetToFilters,
+  clearPresetFromFilters,
+} from '@/lib/presets'
 import { FunctionalLocationInput } from './FunctionalLocationInput'
 
 interface FilterBarProps {
@@ -89,27 +95,11 @@ export function FilterBar({
       setPresets(quick)
 
       // Auto-apply saved preferred preset on initial mount if no filters are active
-      const savedId = localStorage.getItem('atc_preferred_preset_id')
+      const savedId = localStorage.getItem(PREFERRED_PRESET_KEY)
       if (savedId && !filters.preset_id && !hasActiveFilters) {
         const found = quick.find((p) => p.id === savedId)
         if (found) {
-          const payload = found.filter_payload || {}
-          onChange({
-            ...filters,
-            preset_id: found.id,
-            fl_prefixes: payload.functional_locations_prefixes?.length
-              ? payload.functional_locations_prefixes
-              : undefined,
-            arvores: payload.arvores?.length ? payload.arvores : undefined,
-            specialties: payload.specialties?.length ? payload.specialties : undefined,
-            turnos: payload.turnos?.length ? payload.turnos : undefined,
-            planning_groups: payload.planning_groups?.length ? payload.planning_groups : undefined,
-            only_pane: payload.only_pane || undefined,
-            only_jump: payload.only_jump || undefined,
-            only_relevant: payload.only_relevant || undefined,
-            only_analyze: payload.only_analyze || undefined,
-            q: payload.keywords?.length ? payload.keywords.join(' ') : filters.q,
-          })
+          onChange(applyPresetToFilters(filters, found))
         }
       }
     } catch {
@@ -127,41 +117,13 @@ export function FilterBar({
     const isCurrentlyActive = filters.preset_id === preset.id
     if (isCurrentlyActive) {
       // Deactivate
-      localStorage.removeItem('atc_preferred_preset_id')
-      const next: OccurrenceFilters = { ...filters }
-      delete next.preset_id
-      delete next.fl_prefixes
-      delete next.arvores
-      delete next.specialties
-      delete next.turnos
-      delete next.planning_groups
-      delete next.only_pane
-      delete next.only_jump
-      delete next.only_relevant
-      delete next.only_analyze
-      onChange(next)
+      localStorage.removeItem(PREFERRED_PRESET_KEY)
+      onChange(clearPresetFromFilters(filters))
       toast.info('Foco rápido desativado')
     } else {
       // Activate and persist
-      localStorage.setItem('atc_preferred_preset_id', preset.id)
-      const payload = preset.filter_payload || {}
-      const next: OccurrenceFilters = {
-        ...filters,
-        preset_id: preset.id,
-        fl_prefixes: payload.functional_locations_prefixes?.length
-          ? payload.functional_locations_prefixes
-          : undefined,
-        arvores: payload.arvores?.length ? payload.arvores : undefined,
-        specialties: payload.specialties?.length ? payload.specialties : undefined,
-        turnos: payload.turnos?.length ? payload.turnos : undefined,
-        planning_groups: payload.planning_groups?.length ? payload.planning_groups : undefined,
-        only_pane: payload.only_pane || undefined,
-        only_jump: payload.only_jump || undefined,
-        only_relevant: payload.only_relevant || undefined,
-        only_analyze: payload.only_analyze || undefined,
-        q: payload.keywords?.length ? payload.keywords.join(' ') : filters.q,
-      }
-      onChange(next)
+      localStorage.setItem(PREFERRED_PRESET_KEY, preset.id)
+      onChange(applyPresetToFilters(filters, preset))
       toast.success(`Foco rápido: ${preset.name}`, {
         description: 'Filtro preferencial fixado e aplicado.',
       })
@@ -232,18 +194,7 @@ export function FilterBar({
         is_default: false,
         show_in_quickbar: showInQuickbar,
         sort_order: 10,
-        filter_payload: {
-          functional_locations_prefixes: filters.fl_prefixes || [],
-          arvores: filters.arvores || [],
-          specialties: filters.specialties || [],
-          planning_groups: filters.planning_groups || [],
-          keywords: filters.q ? [filters.q] : [],
-          only_pane: !!filters.only_pane,
-          only_jump: !!filters.only_jump,
-          only_relevant: !!filters.only_relevant,
-          only_analyze: !!filters.only_analyze,
-          turnos: filters.turnos || [],
-        },
+        filter_payload: presetPayloadFromFilters(filters),
       })
       toast.success(`Filtro "${presetName}" salvo com sucesso!`)
       setSaveOpen(false)
@@ -286,6 +237,7 @@ export function FilterBar({
         {/* More Filters Toggle */}
         {(() => {
           const activeCount =
+            (filters.areas_operacionais?.length || 0) +
             (filters.arvores?.length || 0) +
             (filters.specialties?.length || 0) +
             (filters.turnos?.length || 0) +
@@ -315,7 +267,7 @@ export function FilterBar({
             variant="ghost"
             size="xs"
             onClick={() => {
-              localStorage.removeItem('atc_preferred_preset_id')
+              localStorage.removeItem(PREFERRED_PRESET_KEY)
               onChange({})
             }}
             className="text-muted-foreground hover:text-red-600 h-8 px-2 shrink-0"
@@ -449,19 +401,8 @@ export function FilterBar({
               size="xs"
               variant="ghost"
               onClick={() => {
-                localStorage.removeItem('atc_preferred_preset_id')
-                const next = { ...filters }
-                delete next.preset_id
-                delete next.fl_prefixes
-                delete next.arvores
-                delete next.specialties
-                delete next.turnos
-                delete next.planning_groups
-                delete next.only_pane
-                delete next.only_jump
-                delete next.only_relevant
-                delete next.only_analyze
-                onChange(next)
+                localStorage.removeItem(PREFERRED_PRESET_KEY)
+                onChange(clearPresetFromFilters(filters))
                 toast.info('Foco rápido desativado')
               }}
               className="text-[10px] text-muted-foreground hover:text-red-500 h-5 px-1.5 shrink-0"
