@@ -400,3 +400,91 @@ def test_strip_sap_header_status_pollution_in_pf_and_objeto_desc():
         assert "Grupo de planejamento" not in occ.descricao_posicao_funcional
         assert "Data de início" not in occ.descricao_posicao_funcional
 
+
+def test_vector_outlined_pages_selective_ocr_and_noise_resilience(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Regression coverage for #192/#194:
+    1. pages_needing_ocr detects vector-outlined pages (chars=0, imgs=0, draws>10) and skips native-text / blank pages.
+    2. run_ocr rasterizes ONLY target pages with '--force-ocr' preserving dimensions, then merges with native pages.
+    3. Extraction handles OCR punctuation/spacing noise ('Manut .Corr.-Mau func', '05:44 :00', 'ATOO', 'STGEMTO1').
+    """
+    import shutil
+    import subprocess
+    from datetime import datetime
+    from pathlib import Path
+    from types import SimpleNamespace
+    from app.services import pdf_extractor as pe
+
+    src_pdf = tmp_path / "mixed_vector.pdf"
+    dst_pdf = tmp_path / "mixed_vector_ocr.pdf"
+
+    d = fitz.open()
+    # Page 1: Native SAP text + OCR punctuation/spacing noise
+    p1 = d.new_page(width=595, height=842)
+    p1.insert_text((42, 30), "ArcelorMittal  13.03.2026  05:44 :00", fontsize=8.5)
+    p1.insert_text((42, 42), "Relatório de turno :  Data : 12.03.2026 06:00:00 - 13.03.2026 06:00:00", fontsize=8.5)
+    p1.insert_text((42, 60), "Manut .Corr.-Mau func 900004593355 KR2 - CARRO BASCULANTE", fontsize=8.5)
+    p1.insert_text((42, 74), "Manutenção Corr. - 900036237890 KR2 - CARRO BASCULANTE", fontsize=8.5)
+    p1.insert_text((42, 88), "Data da abertura: 12.03.2026  Grupo de planejamento : 049 / ATOO", fontsize=8.5)
+    p1.insert_text((42, 102), "Creation Time : 05:02:35  Reportado por : STGEMTO1", fontsize=8.5)
+    p1.insert_text((42, 116), "Posição funcional : BT-ST-BOF1-01-13- SM-10", fontsize=8.5)
+
+    # Page 2: Vector-outlined only (0 chars, >10 drawings, 0 images)
+    p2 = d.new_page(width=595, height=842)
+    for k in range(15):
+        p2.draw_line((40, 40 + k * 10), (200, 40 + k * 10))
+
+    # Page 3: Completely blank page (must NOT trigger OCR)
+    d.new_page(width=595, height=842)
+    d.save(str(src_pdf))
+    d.close()
+
+    with fitz.open(src_pdf) as probe:
+        assert pe.pages_needing_ocr(probe, min_chars_per_page=40) == [1]
+        assert pe.needs_ocr(probe, min_chars_per_page=40) is True
+
+    captured_cmds: list[list[str]] = []
+
+    def _fake_which(name: str):
+        return "/usr/bin/ocrmypdf" if name == "ocrmypdf" else None
+
+    def _fake_run(cmd, **_kwargs):
+        captured_cmds.append(list(cmd))
+        in_p = Path(cmd[-2])
+        out_p = Path(cmd[-1])
+        # Verify only the single vector page was passed for raster OCR
+        with fitz.open(in_p) as sub_in:
+            assert sub_in.page_count == 1
+            assert abs(sub_in[0].rect.width - 595) < 1
+        od = fitz.open()
+        opg = od.new_page(width=595, height=842)
+        opg.insert_text((42, 60), "Manut .Corr.-Mau func 900004593999 REGISTRO VETOR PAG2", fontsize=8.5)
+        opg.insert_text((42, 75), "Data da abertura: 12.03.2026  Grupo de planejamento : 058 / AT00", fontsize=8.5)
+        opg.insert_text((42, 90), "Posição funcional : BT-ST-SLM1-01-02-03", fontsize=8.5)
+        od.save(str(out_p))
+        od.close()
+        return SimpleNamespace(returncode=0, stderr=b"")
+
+    monkeypatch.setattr(shutil, "which", _fake_which)
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+
+    pe.run_ocr(src_pdf, dst_pdf, min_chars_per_page=40)
+    assert len(captured_cmds) == 1
+    assert "--force-ocr" in captured_cmds[0]
+    assert "--skip-text" not in captured_cmds[0]
+
+    res = pe.extract_pdf(dst_pdf)
+    assert res.page_count == 3
+    assert res.emitted_at == datetime(2026, 3, 13, 5, 44, 0)
+    assert len(res.occurrences) == 2
+
+    o1, o2 = res.occurrences
+    assert o1.numero_nota == "900004593355"
+    assert o1.numero_ordem == "900036237890"
+    assert o1.grupo_planejamento == "049/AT00"
+    assert o1.reportado_por_id == "STGEMT01"
+    assert o1.especialidade == "MECANICA"
+    assert o1.posicao_funcional == "BT-ST-BOF1-01-13-SM-10"
+    assert o2.numero_nota == "900004593999"
+    assert o2.start_page == 2
+
+

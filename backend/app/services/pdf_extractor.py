@@ -32,6 +32,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
@@ -51,9 +52,9 @@ log = logging.getLogger("atc.extractor")
 NOTE_RE = re.compile(r"(?<![\d.])(90000\d(?:\.?\d){6})(?![\d])")
 ORDER_RE = re.compile(r"(?<![\d.])(9000[3-5]\d(?:\.?\d){6})(?![\d])")
 LEAD_NUMBER_RE = re.compile(r"^\s*(9000(?:0\d|[3-5]\d)(?:\.?\d){6})(?!\d)")
-FL_CODE_RE = re.compile(r"\b(BT-ST-[A-Z0-9]+(?:-[A-Z0-9]+)*)\b")
+FL_CODE_RE = re.compile(r"\b(BT-ST-[A-Z0-9]+(?:-\s*[A-Z0-9]+)*)\b")
 DATE_RE = r"(\d{2}\.\d{2}\.\d{4})"
-TIME_RE = r"(\d{1,2}:\d{2}(?::\d{2})?)"
+TIME_RE = r"(\d{1,2}\s*:\s*\d{2}(?:\s*:\s*\d{2})?)"
 DATETIME_RE = re.compile(DATE_RE + r"\s+" + TIME_RE)
 
 TIPO_CORRETIVA = "CORRETIVA"
@@ -63,15 +64,21 @@ TIPO_PREV_TEMPO = "PREVENTIVA_TEMPO"
 
 # Order matters: the most specific marker first.
 TYPE_MARKERS: list[tuple[str, re.Pattern[str]]] = [
-    (TIPO_PREV_TEMPO, re.compile(r"Manut\.?\s*Prev\.?\s*\(?\s*tempo\s*/\s*contador\s*\)?", re.I)),
-    (TIPO_CORRETIVA, re.compile(r"Manut\.?\s*Corr\.?\s*[-–]?\s*Mau\s*func\.?", re.I)),
+    (TIPO_PREV_TEMPO, re.compile(r"Manut\s*\.?\s*Prev\s*\.?\s*\(?\s*tempo\s*/\s*contador\s*\)?", re.I)),
+    (TIPO_CORRETIVA, re.compile(r"Manut\s*\.?\s*Corr\s*\.?\s*[-–]?\s*Mau\s*func\s*\.?", re.I)),
     (TIPO_NOTIF_GERAL, re.compile(r"Notifica[çc][ãa]o\s+geral", re.I)),
-    (TIPO_PREV_COND, re.compile(r"(?:Manut\.?\s*Prev\.?\s*[-–]?\s*)?Bas\.?\s*Co(?:nd\w*)?\.?|Manut\.?\s*Prev\.?(?!\s*\(?\s*tempo)", re.I)),
+    (
+        TIPO_PREV_COND,
+        re.compile(
+            r"(?:Manut\s*\.?\s*Prev\s*\.?\s*[-–]?\s*)?Bas\s*\.?\s*Co(?:nd\w*)?\s*\.?|Manut\s*\.?\s*Prev\s*\.?(?!\s*\(?\s*tempo)",
+            re.I,
+        ),
+    ),
 ]
 
 # Paired Ordem-row prefixes emitted by SAP below Nota header (same occurrence, never a new record)
 PAIRED_ORDER_LINE_RE = re.compile(
-    r"^\s*(?:Manuten[çc][ãa]o\s+Corr\.?\s*[-–]?|Servi[çc]os\s+auxiliares\b|Manut\.?\s*Prev\.?\s+Baseada\b)",
+    r"^\s*(?:Manuten[çc][ãa]o\s+Corr\s*\.?\s*[-–]?|Servi[çc]os\s+auxiliares\b|Manut\s*\.?\s*Prev\s*\.?\s+Baseada\b)",
     re.I,
 )
 PREV_TEMPO_NEXT_LINE_RE = re.compile(r"^\s*\(\s*tempo\s*/\s*contador\s*\)", re.I)
@@ -423,11 +430,25 @@ def normalize_functional_location(code: str | None) -> str | None:
     if not code:
         return None
     code = clean_spaces(code).upper().rstrip("-.,;:")
+    code = re.sub(r"\s*-\s*", "-", code)
     for wrong, right in FL_PREFIX_FIXES.items():
         if code.startswith(wrong):
             code = right + code[len(wrong):]
             break
     return code
+
+
+def normalize_reportado_por_id(raw: str | None) -> str | None:
+    """Fixes common OCR O->0 / I->1 confusions in SAP workcenter/reporter IDs (e.g. STGEMTO1 -> STGEMT01)."""
+    if not raw:
+        return None
+    s = clean_spaces(raw).upper()
+    m = re.fullmatch(r"([A-Z]{3,}[A-Z])([O0-9ILQ]{2,3})", s)
+    if m:
+        prefix, suffix = m.group(1), m.group(2)
+        suffix = suffix.replace("O", "0").replace("Q", "0").replace("I", "1").replace("L", "1")
+        return f"{prefix}{suffix}"
+    return s
 
 
 def arvore_from_fl(code: str | None) -> str | None:
@@ -486,7 +507,8 @@ def parse_time(s: str | None) -> time | None:
     m = re.search(TIME_RE, s)
     if not m:
         return None
-    parts = [int(p) for p in m.group(1).split(":")]
+    clean_t = re.sub(r"\s+", "", m.group(1))
+    parts = [int(p) for p in clean_t.split(":")]
     try:
         return time(parts[0], parts[1], parts[2] if len(parts) > 2 else 0)
     except ValueError:
@@ -1080,12 +1102,13 @@ class RecordParser:
 
         rp = val("reportado_por") or (val("centro_trabalho") if self.tipo == TIPO_PREV_TEMPO or not val("reportado_por") else None)
         if rp:
-            mm = re.match(r"^([A-Z]{3,}[A-Z0-9]*\d{2})\b\s*[-–]?\s*(.*)$", rp)
+            mm = re.match(r"^([A-Z]{3,}[A-Z0-9]*[0O1I]\d|[A-Z]{3,}[A-Z0-9]*\d{2})\b\s*[-–]?\s*(.*)$", rp)
             if mm:
-                o.reportado_por_id, rest = mm.group(1), clean_spaces(mm.group(2))
+                o.reportado_por_id = normalize_reportado_por_id(mm.group(1))
+                rest = clean_spaces(mm.group(2))
                 o.reportado_por_nome = rest or None
             else:
-                o.reportado_por_id = rp[:60]
+                o.reportado_por_id = normalize_reportado_por_id(rp[:60])
             box("reportado_por" if "reportado_por" in by_key else "centro_trabalho", "reportado_por")
         if val("reportado_por_pessoa"):
             o.reportado_por_nome = val("reportado_por_pessoa")[:120]
@@ -1634,28 +1657,100 @@ def text_chars_per_page(doc: fitz.Document) -> list[int]:
     return [len(doc[i].get_text("text").strip()) for i in range(doc.page_count)]
 
 
+def pages_needing_ocr(doc: fitz.Document, min_chars_per_page: int = 40) -> list[int]:
+    """Returns 0-based page indices that lack native text but contain scanned images or vector drawings."""
+    targets: list[int] = []
+    for pno in range(doc.page_count):
+        page = doc[pno]
+        if len(page.get_text("text").strip()) >= min_chars_per_page:
+            continue
+        has_images = len(page.get_images()) > 0
+        has_vector_paths = len(page.get_drawings()) > 10
+        if has_images or has_vector_paths:
+            targets.append(pno)
+    return targets
+
+
 def needs_ocr(doc: fitz.Document, min_chars_per_page: int = 40) -> bool:
-    counts = text_chars_per_page(doc)
-    if not counts:
-        return False
-    poor = sum(1 for c in counts if c < min_chars_per_page)
-    return poor >= max(1, len(counts) // 2)
+    return bool(pages_needing_ocr(doc, min_chars_per_page))
 
 
 class OcrUnavailable(RuntimeError):
     pass
 
 
-def run_ocr(src: Path, dst: Path, timeout: int = 900) -> None:
-    """Run OCRmyPDF without a shell. Arguments are a fixed list; paths are passed as argv items."""
+def run_ocr(
+    src: Path,
+    dst: Path,
+    timeout: int = 900,
+    min_chars_per_page: int = 40,
+    dpi: int = 250,
+) -> None:
+    """Selectively rasterizes ONLY pages needing OCR (scanned or vector-outlined paths with 0 text)
+    and merges the OCR'd pages back with native-text pages, preserving exact page dimensions/bboxes.
+    """
     exe = shutil.which("ocrmypdf")
     if not exe:
         raise OcrUnavailable("ocrmypdf não está instalado no servidor")
-    cmd = [exe, "--skip-text", "--rotate-pages", "--deskew", "-l", "por+eng", "--output-type", "pdf",
-           "--optimize", "1", "--jobs", "2", "--", str(src), str(dst)]
-    proc = subprocess.run(cmd, shell=False, capture_output=True, timeout=timeout, check=False)  # noqa: S603
-    if proc.returncode not in (0, 6):  # 6 = already has text (with --skip-text it's fine)
-        raise RuntimeError(f"OCRmyPDF falhou (código {proc.returncode}): {proc.stderr.decode(errors='ignore')[-400:]}")
+
+    with fitz.open(src) as src_doc:
+        target_pages = pages_needing_ocr(src_doc, min_chars_per_page=min_chars_per_page)
+        if not target_pages:
+            shutil.copy2(src, dst)
+            return
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_dir = Path(tmpdir)
+            raster_in = tmp_dir / "pages_to_ocr.pdf"
+            raster_out = tmp_dir / "pages_ocr_done.pdf"
+
+            raster_doc = fitz.open()
+            try:
+                for pno in target_pages:
+                    page = src_doc[pno]
+                    pix = page.get_pixmap(dpi=dpi, alpha=False)
+                    new_pg = raster_doc.new_page(width=page.rect.width, height=page.rect.height)
+                    new_pg.insert_image(new_pg.rect, stream=pix.tobytes("png"))
+                raster_doc.save(str(raster_in))
+            finally:
+                raster_doc.close()
+
+            cmd = [
+                exe,
+                "--force-ocr",
+                "--rotate-pages",
+                "--deskew",
+                "-l",
+                "por+eng",
+                "--output-type",
+                "pdf",
+                "--optimize",
+                "1",
+                "--jobs",
+                "2",
+                "--",
+                str(raster_in),
+                str(raster_out),
+            ]
+            proc = subprocess.run(cmd, shell=False, capture_output=True, timeout=timeout, check=False)  # noqa: S603
+            if proc.returncode != 0:
+                raise RuntimeError(
+                    f"OCRmyPDF falhou (código {proc.returncode}): {proc.stderr.decode(errors='ignore')[-400:]}"
+                )
+
+            target_idx_map = {pno: idx for idx, pno in enumerate(target_pages)}
+            merged_doc = fitz.open()
+            with fitz.open(raster_out) as ocr_sub_doc:
+                try:
+                    for pno in range(src_doc.page_count):
+                        if pno in target_idx_map:
+                            ocr_i = target_idx_map[pno]
+                            merged_doc.insert_pdf(ocr_sub_doc, from_page=ocr_i, to_page=ocr_i)
+                        else:
+                            merged_doc.insert_pdf(src_doc, from_page=pno, to_page=pno)
+                    merged_doc.save(str(dst))
+                finally:
+                    merged_doc.close()
 
 
 def ensure_text_layer(src: Path, ocr_out: Path, enabled: bool = True, min_chars_per_page: int = 40) -> tuple[Path, bool, list[str]]:
@@ -1668,7 +1763,7 @@ def ensure_text_layer(src: Path, ocr_out: Path, enabled: bool = True, min_chars_
         warnings.append("PDF sem camada de texto e OCR desativado nas preferências")
         return src, False, warnings
     try:
-        run_ocr(src, ocr_out)
+        run_ocr(src, ocr_out, min_chars_per_page=min_chars_per_page)
         return ocr_out, True, warnings
     except Exception as exc:  # OCR failure must never break ingestion
         log.warning("OCR failed: %s", exc)

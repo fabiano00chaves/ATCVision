@@ -254,3 +254,63 @@ def test_reprocess_cli_dry_run_and_filename(capsys):
     assert rc == 0
     captured = capsys.readouterr().out
     assert "[DRY-RUN]" in captured
+
+
+@pytest.mark.asyncio
+async def test_reprocess_recovers_partial_ocr_applied_document(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Simulates a live document where ocr_applied=True from old '--skip-text' OCR
+    left page 2 vector-only (0 chars, >10 drawings). Reprocess must detect needs_ocr(),
+    re-run selective OCR from orig storage_path, and recover page 2 records.
+    """
+    from app.services import occurrence_service as occ_srv
+    from app.services import pdf_extractor as pe
+
+    orig_pdf = tmp_path / "orig_partial.pdf"
+    broken_ocr_pdf = tmp_path / "ocr_orig_partial.pdf"
+
+    # Build broken OCR file: P1 has text, P2 has 0 chars + 15 drawings
+    d_broken = fitz.open()
+    p1 = d_broken.new_page(width=595, height=842)
+    p1.insert_text((42, 40), "Manut .Corr.-Mau func 900005112233 REGISTRO PAG 1", fontsize=8.5)
+    p1.insert_text((42, 55), "Data da abertura: 12.03.2026  Grupo de planejamento : 049 / ATOO", fontsize=8.5)
+    p1.insert_text((42, 70), "Posição funcional : BT-ST-BOF1-01-01", fontsize=8.5)
+    p2 = d_broken.new_page(width=595, height=842)
+    for k in range(15):
+        p2.draw_line((40, 40 + k * 10), (200, 40 + k * 10))
+    d_broken.save(str(broken_ocr_pdf))
+    d_broken.save(str(orig_pdf))
+    d_broken.close()
+
+    called_sources: list[Path] = []
+
+    def _fake_ensure_text_layer(src: Path, ocr_out: Path, enabled: bool = True, min_chars_per_page: int = 40):
+        called_sources.append(src)
+        d_fixed = fitz.open(src)
+        d_fixed[1].insert_text((42, 40), "Manut.Corr.-Mau func 900005445566 REGISTRO RECUPERADO PAG 2", fontsize=8.5)
+        d_fixed[1].insert_text((42, 55), "Data da abertura: 12.03.2026  Grupo de planejamento : 058 / AT00", fontsize=8.5)
+        d_fixed[1].insert_text((42, 70), "Posição funcional : BT-ST-SLM1-01-01", fontsize=8.5)
+        d_fixed.save(str(ocr_out))
+        d_fixed.close()
+        return ocr_out, True, []
+
+    monkeypatch.setattr(occ_srv, "ensure_text_layer", _fake_ensure_text_layer)
+
+    async with TestSessionLocal() as db:
+        pdf_doc = PdfDocument(
+            filename="partial_ocr.pdf",
+            file_hash_sha256="partial_ocr_recovery_hash_01",
+            storage_path=str(orig_pdf),
+            ocr_storage_path=str(broken_ocr_pdf),
+            page_count=2,
+            ocr_applied=True,
+        )
+        db.add(pdf_doc)
+        await db.commit()
+        await db.refresh(pdf_doc)
+
+        res = await occ_srv.reprocess_pdf_document(db, pdf_doc)
+        assert res["status"] == "reprocessed"
+        assert res["occurrences_extracted"] == 2
+        assert called_sources == [orig_pdf]
+        assert (await db.execute(select(Occurrence).where(Occurrence.numero_nota == "900005445566"))).scalar_one_or_none() is not None
+

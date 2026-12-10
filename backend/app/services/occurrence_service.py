@@ -56,6 +56,7 @@ from app.services.pdf_extractor import (
     ParsedOccurrence,
     ensure_text_layer,
     extract_from_document,
+    needs_ocr,
 )
 
 log = logging.getLogger("atc.occurrence_service")
@@ -872,14 +873,25 @@ async def reprocess_pdf_document(
             viewable_path = ocr_path  # type: ignore[assignment]
         else:
             viewable_path = orig_path  # type: ignore[assignment]
-            if ocr_enabled and not ocr_applied:
+
+        doc_still_needs_ocr = False
+        if ocr_enabled:
+            with fitz.open(viewable_path) as probe_doc:
+                doc_still_needs_ocr = needs_ocr(probe_doc, ocr_min_chars)
+
+        if ocr_enabled and (not ocr_applied or doc_still_needs_ocr):
+            ocr_source = orig_path if has_orig_file else viewable_path
+            if has_orig_file:
                 ocr_dst = orig_path.parent / f"ocr_{orig_path.name}"  # type: ignore[union-attr]
-                viewable_path, ran_ocr, ocr_warnings = ensure_text_layer(
-                    orig_path, ocr_dst, enabled=True, min_chars_per_page=ocr_min_chars  # type: ignore[arg-type]
-                )
-                if ran_ocr:
-                    ocr_applied = True
-                    pdf_doc.ocr_storage_path = str(viewable_path)
+            else:
+                ocr_dst = viewable_path.parent / f"reocr_{viewable_path.name}"
+            new_viewable, ran_ocr, ocr_warnings = ensure_text_layer(
+                ocr_source, ocr_dst, enabled=True, min_chars_per_page=ocr_min_chars  # type: ignore[arg-type]
+            )
+            if ran_ocr:
+                viewable_path = new_viewable
+                ocr_applied = True
+                pdf_doc.ocr_storage_path = str(viewable_path)
 
         with fitz.open(viewable_path) as doc:
             extraction = extract_from_document(doc, specialty_rules=specialty_rules)
