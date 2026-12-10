@@ -30,6 +30,7 @@ import {
   FileUp,
   FileWarning,
   HardDrive,
+  Info,
   Loader2,
   RefreshCw,
 } from 'lucide-react'
@@ -519,6 +520,14 @@ export function DocumentAnnualCalendar({
                         `${dayInfo.occurrence_count} ocorrência(s)`,
                         `${dayInfo.pdf_count} PDF(s) (${dayInfo.pdf_with_binary_count} em disco)`
                       )
+                      if (dayInfo.divergent_date_count && dayInfo.divergent_date_count > 0) {
+                        tooltipParts.push(
+                          `${dayInfo.divergent_date_count} reg. c/ data divergente (≥30d)`
+                        )
+                      }
+                      if (dayInfo.note) {
+                        tooltipParts.push(dayInfo.note)
+                      }
                     }
 
                     return (
@@ -597,6 +606,29 @@ export function DocumentAnnualCalendar({
                     </strong>
                   </div>
                 </div>
+
+                {/* Informational Date Divergence / Cross-Period Notice (Non-critical) */}
+                {(selectedDayState.day?.note ||
+                  (selectedDayState.day?.divergent_date_count ?? 0) > 0) && (
+                  <div className="flex items-start gap-2 p-2.5 rounded-lg border border-slate-400/40 dark:border-sky-500/30 bg-slate-500/10 text-[11px] text-slate-700 dark:text-sky-200">
+                    <Info className="size-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <span className="font-semibold block">
+                        Observação de Data / Turno (Informativo)
+                        {(selectedDayState.day?.divergent_date_count ?? 0) > 0 && (
+                          <span className="font-mono font-normal text-muted-foreground ml-1.5">
+                            ({selectedDayState.day!.divergent_date_count} registro(s) com abertura × execução ≥ 30d)
+                          </span>
+                        )}
+                      </span>
+                      {selectedDayState.day?.note && (
+                        <p className="text-[11px] text-muted-foreground leading-snug">
+                          {selectedDayState.day.note}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 {/* Documents list for this day */}
                 <div className="space-y-1.5">

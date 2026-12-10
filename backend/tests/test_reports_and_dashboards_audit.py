@@ -1067,3 +1067,174 @@ async def test_report_encoding_pf_desc_pane_specialty_strict_fields_and_auto_rel
             assert rep["status"] == "reprocessed"
             await db.refresh(ingested)
             assert ingested.flag_relevante is True
+
+
+@pytest.mark.asyncio
+async def test_custom_report_branding_logo_date_divergence_and_pdf_visual_fixes(client: AsyncClient):
+    """Regression coverage for #178/#179:
+    1. Settings logo validation (422 invalid/oversized) and persistence of branding metadata.
+    2. Embedded PNG logo + custom masthead (system_name, company_name, department, author_name) across PDF/HTML/XLSX/JSON/WhatsApp/Markdown.
+    3. Date divergence >= 30d observation exposed neutrally in /occurrences and across all report formats.
+    4. Defensive scrubbing of SAP status pollution in _pf_description, zero orphan '|' in PDF badges, and KeepTogether stability.
+    """
+    import base64
+    from app.services.report_generator import _pf_description
+
+    login_resp = await client.post(
+        "/api/v1/auth/login",
+        json={"email": settings.ADMIN_EMAIL, "password": settings.ADMIN_PASSWORD},
+        headers={"X-ATC-Client": "web"},
+    )
+    assert login_resp.status_code == 200
+    cookies = login_resp.cookies
+    headers = {"X-ATC-Client": "web"}
+
+    # 1. Invalid logo MIME rejected with 422
+    r_bad_logo = await client.put(
+        "/api/v1/settings",
+        json={"report_logo_data_url": "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="},
+        cookies=cookies,
+        headers=headers,
+    )
+    assert r_bad_logo.status_code == 422
+
+    # Valid tiny PNG generated via PyMuPDF Pixmap
+    pix = fitz.Pixmap(fitz.csRGB, (0, 0, 24, 24), False)
+    pix.clear_with(200)
+    png_b64 = base64.b64encode(pix.tobytes("png")).decode("ascii")
+    logo_data_url = f"data:image/png;base64,{png_b64}"
+
+    r_set = await client.put(
+        "/api/v1/settings",
+        json={
+            "report_system_name": "Vision Plant Pro",
+            "report_company_name": "Aciaria & Laminação Sul",
+            "report_department": "Manutenção Elétrica ATC",
+            "report_author_default": "Eng. Confiabilidade",
+            "report_logo_data_url": logo_data_url,
+        },
+        cookies=cookies,
+        headers=headers,
+    )
+    assert r_set.status_code == 200
+    assert r_set.json()["report_system_name"] == "Vision Plant Pro"
+    assert r_set.json()["report_logo_data_url"] == logo_data_url
+
+    # 2. Seed occurrence with +312d date divergence & polluted SAP short desc in DB
+    async with async_session_factory() as db:
+        occ_div = Occurrence(
+            unique_sap_key="BR-OBS-312D",
+            tipo_ocorrencia="CORRETIVA",
+            numero_nota="900004416133",
+            numero_ordem="900035258031",
+            titulo="FALHA VALVULA DIVERGENCIA +312D",
+            especialidade="ELETRICA",
+            arvore_planta="CCS1",
+            posicao_funcional="BT-ST-CCS1-05-11-01-7H",
+            descricao_curta_objeto="SENSOR PRESSAO Ordem Programada Material e Ferramentas disponi Ordem Confirmada",
+            data_abertura=date(2026, 1, 5),
+            abertura_timestamp=datetime(2026, 1, 5, 12, 24),
+            ultima_confirmacao_em=datetime(2026, 11, 13, 15, 14),
+            teve_pane=True,
+            duracao_pane_min=24.0,
+            flag_relevante=True,
+        )
+        db.add(occ_div)
+        await db.commit()
+        occ_id = occ_div.id
+
+    assert _pf_description(occ_div) == "SENSOR PRESSAO"
+
+    # /occurrences list and detail expose date_divergence_days & date_divergence_note
+    r_list = await client.get(
+        "/api/v1/occurrences",
+        params={"nota": "900004416133"},
+        cookies=cookies,
+    )
+    assert r_list.status_code == 200
+    item_sum = next(it for it in r_list.json()["items"] if it["id"] == occ_id)
+    assert item_sum["date_divergence_days"] == 312
+    assert "05/01/2026" in item_sum["date_divergence_note"]
+    assert "13/11/2026" in item_sum["date_divergence_note"]
+
+    r_detail = await client.get(f"/api/v1/occurrences/{occ_id}", cookies=cookies)
+    assert r_detail.status_code == 200
+    assert r_detail.json()["date_divergence_days"] == 312
+
+    # 3. Generate reports across all formats with branding & divergence check
+    common_fields = ["nota_ordem", "posicao_funcional", "titulo_resumo", "pane", "turno_abertura", "especialidade"]
+    for fmt in ("pdf", "html", "xlsx", "csv", "json", "whatsapp", "markdown"):
+        r_gen = await client.post(
+            "/api/v1/reports/generate",
+            json={
+                "format": fmt,
+                "occurrence_ids": [occ_id],
+                "selected_fields": common_fields,
+                "header_title": "Relatório Executivo de Turno",
+                "subtitle": "Auditoria Diária",
+                "include_logo": True,
+            },
+            cookies=cookies,
+            headers=headers,
+        )
+        assert r_gen.status_code == 200, f"{fmt} failed: {r_gen.text}"
+
+        if fmt == "pdf":
+            pdf_doc = fitz.open(stream=r_gen.content, filetype="pdf")
+            assert len(pdf_doc) >= 1
+            # Logo embedded as image XObject on first page
+            assert len(pdf_doc[0].get_images()) >= 1
+            pdf_text = "\n".join(p.get_text() for p in pdf_doc)
+            assert "VISION PLANT PRO" in pdf_text
+            assert "ACIARIA & LAMINAÇÃO SUL" in pdf_text
+            assert "Eng. Confiabilidade" in pdf_text
+            assert "Relatório Executivo de Turno" in pdf_text
+            assert "Obs. Data (Informativo):" in pdf_text
+            assert "+312d" in pdf_text
+            assert "Ordem Programada" not in pdf_text
+            assert "Material e Ferramentas" not in pdf_text
+            # Verify no trailing/orphan '|' in badge lines
+            for line in pdf_text.splitlines():
+                assert not line.strip().endswith("|")
+        elif fmt == "html":
+            ht = r_gen.text
+            assert 'class="masthead-logo"' in ht
+            assert logo_data_url in ht
+            assert "Vision Plant Pro" in ht
+            assert "Aciaria &amp; Laminação Sul" in ht
+            assert "Eng. Confiabilidade" in ht
+            assert "Obs. Data (Informativo):" in ht
+            assert "+312d" in ht
+            assert "Ordem Programada" not in ht
+        elif fmt == "xlsx":
+            wb = openpyxl.load_workbook(io.BytesIO(r_gen.content))
+            ws = wb["Ocorrências"]
+            sheet_txt = "\n".join(
+                str(ws.cell(row=r, column=c).value or "")
+                for r in range(1, ws.max_row + 1)
+                for c in range(1, ws.max_column + 1)
+            )
+            assert "Vision Plant Pro" in sheet_txt
+            assert "Eng. Confiabilidade" in sheet_txt
+            assert "Observação de Data" in sheet_txt
+            assert "+312d" in sheet_txt
+            ws_kpi = wb["Resumo KPIs"]
+            kpi_txt = "\n".join(str(ws_kpi.cell(row=r, column=c).value or "") for r in range(1, 10) for c in (1, 2))
+            assert "Manutenção Elétrica ATC" in kpi_txt
+        elif fmt == "csv":
+            csv_txt = r_gen.content.decode("utf-8-sig")
+            assert "Observação de Data" in csv_txt
+            assert "+312d" in csv_txt
+        elif fmt == "json":
+            jd = r_gen.json()
+            assert jd["brand"]["system_name"] == "Vision Plant Pro"
+            assert jd["brand"]["author_name"] == "Eng. Confiabilidade"
+            assert jd["items"][0]["date_divergence_days"] == 312
+            assert "+312d" in jd["items"][0]["date_divergence_note"]
+        else:
+            txt = r_gen.json()["text"]
+            assert "Vision Plant Pro" in txt
+            assert "Eng. Confiabilidade" in txt
+            assert "Obs. Data" in txt
+            assert "+312d" in txt
+

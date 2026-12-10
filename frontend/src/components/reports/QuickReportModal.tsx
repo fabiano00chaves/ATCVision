@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { dailyApi, occurrencesApi, presetsApi, reportsApi } from '@/api'
+import { dailyApi, occurrencesApi, presetsApi, reportsApi, settingsApi } from '@/api'
 import { filtersToReportJson } from '@/api/filters'
+import { useAuth } from '@/context/AuthContext'
 import type {
   DailyWindow,
   DateMode,
@@ -28,6 +29,11 @@ import {
   ReportLayoutControls,
   type ResolvedReportLayoutPrefs,
 } from '@/components/reports/ReportLayoutControls'
+import {
+  DEFAULT_REPORT_BRANDING,
+  ReportBrandingFields,
+  type ReportBrandingValues,
+} from '@/components/reports/ReportBrandingFields'
 import { PREFERRED_PRESET_KEY, presetToFilters } from '@/lib/presets'
 import { copyToClipboard, downloadBlob } from '@/lib/utils'
 import {
@@ -164,10 +170,15 @@ function pickInitialPresetId(list: Preset[]): string {
 }
 
 export function QuickReportModal({ open, onOpenChange }: QuickReportModalProps) {
+  const { user } = useAuth()
   const [presets, setPresets] = useState<Preset[]>([])
   const [selectedPresetId, setSelectedPresetId] = useState<string>('all')
   const [userPickedPreset, setUserPickedPreset] = useState(false)
   const [reportFieldKeys, setReportFieldKeys] = useState<string[]>([])
+  const [branding, setBranding] = useState<ReportBrandingValues>(DEFAULT_REPORT_BRANDING)
+  const [logoDataUrl, setLogoDataUrl] = useState<string | null>(null)
+  const [customTitle, setCustomTitle] = useState('')
+  const [customSubtitle, setCustomSubtitle] = useState('')
 
   const [days, setDays] = useState<number>(readInitialDays)
   const [dateMode, setDateMode] = useState<DateMode>('atividade')
@@ -191,12 +202,25 @@ export function QuickReportModal({ open, onOpenChange }: QuickReportModalProps) 
 
   const loadMetadata = async (respectUserPick: boolean) => {
     try {
-      const [pList, fList] = await Promise.all([
+      const [pList, fList, sysCfg] = await Promise.all([
         presetsApi.list(),
         reportsApi.fields().catch(() => []),
+        settingsApi.get().catch(() => null),
       ])
       setPresets(pList)
       if (fList.length > 0) setReportFieldKeys(fList.map((f) => f.key))
+      if (sysCfg) {
+        setLogoDataUrl(sysCfg.report_logo_data_url ?? null)
+        setBranding((prev) => ({
+          ...prev,
+          system_name: sysCfg.report_system_name || prev.system_name,
+          company_name: sysCfg.report_company_name ?? prev.company_name,
+          department: sysCfg.report_department ?? prev.department,
+          author_name: sysCfg.report_author_default || user?.name || prev.author_name,
+        }))
+      } else if (user?.name) {
+        setBranding((prev) => ({ ...prev, author_name: prev.author_name || user.name }))
+      }
       if (!respectUserPick) {
         setSelectedPresetId(pickInitialPresetId(pList))
       }
@@ -348,8 +372,8 @@ export function QuickReportModal({ open, onOpenChange }: QuickReportModalProps) 
   }, [windowInfo?.label, sortKey])
 
   const buildRequest = (format: ExportFormat, preview = false): GenerateRequest => ({
-    header_title: headerTitle,
-    subtitle,
+    header_title: customTitle.trim() || headerTitle,
+    subtitle: customSubtitle.trim() || subtitle,
     selected_fields: selectedFields,
     grouping_field: groupingField,
     include_atc_comments: true,
@@ -361,6 +385,11 @@ export function QuickReportModal({ open, onOpenChange }: QuickReportModalProps) 
     layout_mode: visualPrefs.layout_mode,
     show_kpis: visualPrefs.show_kpis,
     hide_empty_fields: visualPrefs.hide_empty_fields,
+    system_name: branding.system_name.trim() || undefined,
+    company_name: branding.company_name.trim() || undefined,
+    department: branding.department.trim() || undefined,
+    author_name: branding.author_name.trim() || undefined,
+    include_logo: branding.include_logo,
     ...(preview ? { preview: true } : {}),
   })
 
@@ -686,7 +715,21 @@ export function QuickReportModal({ open, onOpenChange }: QuickReportModalProps) 
               </div>
             </div>
 
-            {/* 6. Agile Triage Bypass Toggle */}
+            {/* 6. Report Identity & Header Overrides */}
+            <ReportBrandingFields
+              value={branding}
+              onChange={setBranding}
+              logoDataUrl={logoDataUrl}
+              headerTitle={customTitle}
+              onHeaderTitleChange={setCustomTitle}
+              headerTitlePlaceholder={headerTitle}
+              subtitle={customSubtitle}
+              onSubtitleChange={setCustomSubtitle}
+              subtitlePlaceholder={subtitle}
+              compact
+            />
+
+            {/* 7. Agile Triage Bypass Toggle */}
             <label className="flex items-start gap-2 p-2.5 rounded-md border bg-card cursor-pointer hover:bg-muted/30">
               <input
                 type="checkbox"

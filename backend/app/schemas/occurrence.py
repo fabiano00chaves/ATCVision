@@ -145,6 +145,8 @@ class OccurrenceSummaryOut(BaseModel):
 
     # Optional extra on jump dashboard
     detalhe_jump_tarefas: Optional[str] = None
+    date_divergence_days: Optional[int] = None
+    date_divergence_note: Optional[str] = None
 
     model_config = {"from_attributes": True}
 

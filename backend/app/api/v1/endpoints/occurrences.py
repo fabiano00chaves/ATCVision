@@ -35,6 +35,7 @@ from app.services.occurrence_service import (
     apply_occurrence_filters,
     apply_occurrence_sorting,
     compute_confirmation_bounds,
+    compute_date_divergence,
     get_system_settings,
     plant_now_naive,
 )
@@ -50,6 +51,7 @@ def build_summary_out(
     loc_count = 1
     if occ.posicao_funcional and pf_counts is not None:
         loc_count = pf_counts.get(occ.posicao_funcional, 1)
+    div_days, div_note = compute_date_divergence(occ)
 
     return OccurrenceSummaryOut(
         id=occ.id,
@@ -95,6 +97,8 @@ def build_summary_out(
         document_ids=doc_ids,
         primary_document_id=doc_ids[0] if doc_ids else None,
         detalhe_jump_tarefas=occ.detalhe_jump_tarefas,
+        date_divergence_days=div_days,
+        date_divergence_note=div_note,
     )
 
 
@@ -274,6 +278,9 @@ async def get_occurrence_detail(
         primeira_conf, ultima_conf = compute_confirmation_bounds(
             occ.confirmations, occ.texto_confirmacao
         )
+    div_days, div_note = compute_date_divergence(
+        occ, primeira_conf=primeira_conf, ultima_conf=ultima_conf
+    )
 
     return OccurrenceDetailOut(
         id=occ.id,
@@ -319,6 +326,8 @@ async def get_occurrence_detail(
         document_ids=doc_ids,
         primary_document_id=doc_ids[0] if doc_ids else None,
         detalhe_jump_tarefas=occ.detalhe_jump_tarefas,
+        date_divergence_days=div_days,
+        date_divergence_note=div_note,
         descricao_longa_notificacao=occ.descricao_longa_notificacao,
         descricao_longa_ordem=occ.descricao_longa_ordem,
         texto_confirmacao=occ.texto_confirmacao,

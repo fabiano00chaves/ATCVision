@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
-import { occurrencesApi, reportsApi } from '@/api'
+import { occurrencesApi, reportsApi, settingsApi } from '@/api'
 import { filtersToReportJson } from '@/api/filters'
+import { useAuth } from '@/context/AuthContext'
 import type {
   ExportFormat,
   GenerateRequest,
@@ -54,8 +55,14 @@ import {
   ReportLayoutControls,
   type ResolvedReportLayoutPrefs,
 } from '@/components/reports/ReportLayoutControls'
+import {
+  DEFAULT_REPORT_BRANDING,
+  ReportBrandingFields,
+  type ReportBrandingValues,
+} from '@/components/reports/ReportBrandingFields'
 
 export function Reports() {
+  const { user } = useAuth()
   const [filters, setFilters] = useState<OccurrenceFilters>({})
   const [fields, setFields] = useState<ReportField[]>([])
   const [templates, setTemplates] = useState<ReportTemplate[]>([])
@@ -63,6 +70,9 @@ export function Reports() {
 
   // Report Builder State
   const [headerTitle, setHeaderTitle] = useState('ATC Vision — Relatório de Confiabilidade')
+  const [customSubtitle, setCustomSubtitle] = useState('')
+  const [branding, setBranding] = useState<ReportBrandingValues>(DEFAULT_REPORT_BRANDING)
+  const [logoDataUrl, setLogoDataUrl] = useState<string | null>(null)
   const [scope, setScope] = useState<ReportScope>('relevant_or_analyze')
   const [groupingField, setGroupingField] = useState<GroupingField>('arvore_planta')
   const [sortKey, setSortKey] = useState<SortKey>('arvore_abertura_asc')
@@ -92,9 +102,25 @@ export function Reports() {
 
   const loadInitial = async () => {
     try {
-      const [fList, tList] = await Promise.all([reportsApi.fields(), reportsApi.templates()])
+      const [fList, tList, sysCfg] = await Promise.all([
+        reportsApi.fields(),
+        reportsApi.templates(),
+        settingsApi.get().catch(() => null),
+      ])
       setFields(fList)
       setTemplates(tList)
+      if (sysCfg) {
+        setLogoDataUrl(sysCfg.report_logo_data_url ?? null)
+        setBranding((prev) => ({
+          ...prev,
+          system_name: sysCfg.report_system_name || prev.system_name,
+          company_name: sysCfg.report_company_name ?? prev.company_name,
+          department: sysCfg.report_department ?? prev.department,
+          author_name: sysCfg.report_author_default || user?.name || prev.author_name,
+        }))
+      } else if (user?.name) {
+        setBranding((prev) => ({ ...prev, author_name: prev.author_name || user.name }))
+      }
       if (tList.length > 0) {
         applyTemplate(tList[0])
       } else {
@@ -176,7 +202,9 @@ export function Reports() {
     selected_fields: selectedFieldKeys.length > 0 ? selectedFieldKeys : undefined,
     grouping_field: groupingField,
     header_title: headerTitle,
-    subtitle: `${SCOPE_LABELS[scope]} | Agrupamento: ${GROUPING_LABELS[groupingField]}`,
+    subtitle:
+      customSubtitle.trim() ||
+      `${SCOPE_LABELS[scope]} | Agrupamento: ${GROUPING_LABELS[groupingField]}`,
     include_atc_comments: includeComments,
     format: fmt,
     scope: scope,
@@ -186,6 +214,11 @@ export function Reports() {
     layout_mode: layoutPrefs.layout_mode,
     show_kpis: layoutPrefs.show_kpis,
     hide_empty_fields: layoutPrefs.hide_empty_fields,
+    system_name: branding.system_name.trim() || undefined,
+    company_name: branding.company_name.trim() || undefined,
+    department: branding.department.trim() || undefined,
+    author_name: branding.author_name.trim() || undefined,
+    include_logo: branding.include_logo,
     ...(preview ? { preview: true } : {}),
   })
 
@@ -422,6 +455,16 @@ export function Reports() {
                 className="mt-1 text-xs"
               />
             </div>
+
+            <ReportBrandingFields
+              value={branding}
+              onChange={setBranding}
+              logoDataUrl={logoDataUrl}
+              subtitle={customSubtitle}
+              onSubtitleChange={setCustomSubtitle}
+              subtitlePlaceholder={`${SCOPE_LABELS[scope]} | Agrupamento: ${GROUPING_LABELS[groupingField]}`}
+              compact
+            />
 
             <div className="space-y-1.5 pt-2 border-t">
               <label className="text-xs font-semibold">Escopo das Ocorrências</label>

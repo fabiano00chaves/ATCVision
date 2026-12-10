@@ -297,3 +297,46 @@ async def test_documents_annual_calendar_all_four_day_states(client: AsyncClient
         assert cal["summary"]["days_records_without_pdf"] == 2
         assert cal["summary"]["days_pdf_without_records"] == 1
         assert cal["summary"]["days_empty_to_today"] == 361
+
+        # Add 2026-01-05 Nota opened 312 days before 2026-11-13 execution in 13_11_2026.pdf
+        async with TestSessionLocal() as db:
+            pdf_nov = PdfDocument(
+                filename="SAP_TNA_13_11_2026.pdf",
+                file_hash_sha256="cal_hash_div_2026_nov13",
+                storage_path=str(bin_complete),
+                page_count=4,
+                report_period_start=datetime(2026, 11, 13, 6, 0),
+                emitted_at=datetime(2026, 11, 14, 6, 0),
+            )
+            db.add(pdf_nov)
+            await db.flush()
+            occ_div = Occurrence(
+                unique_sap_key="CAL-2026-DIV-312",
+                tipo_ocorrencia="CORRETIVA",
+                numero_nota="900004416133",
+                numero_ordem="900035258031",
+                titulo="OBS DATA DIVERGENTE 312D",
+                data_abertura=date(2026, 1, 5),
+                abertura_timestamp=datetime(2026, 1, 5, 12, 24),
+                ultima_confirmacao_em=datetime(2026, 11, 13, 15, 14),
+            )
+            db.add(occ_div)
+            await db.flush()
+            db.add(
+                OccurrencePdfMapping(
+                    occurrence_id=occ_div.id,
+                    pdf_document_id=pdf_nov.id,
+                    start_page=1,
+                    end_page=1,
+                )
+            )
+            await db.commit()
+
+        r_cal_26 = await client.get("/api/v1/documents/calendar", params={"year": 2026}, cookies=cookies)
+        assert r_cal_26.status_code == 200
+        days_26 = {d["date"]: d for d in r_cal_26.json()["days"]}
+        jan5 = days_26["2026-01-05"]
+        assert jan5["status"] == "complete"
+        assert jan5["divergent_date_count"] == 1
+        assert jan5["note"] and "+312d" in jan5["note"] and "SAP_TNA_13_11_2026.pdf" in jan5["note"]
+

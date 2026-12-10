@@ -146,6 +146,8 @@ class DocumentCalendarDayOut(BaseModel):
     pdf_count: int = 0
     pdf_with_binary_count: int = 0
     pdf_purged_count: int = 0
+    divergent_date_count: int = 0
+    note: Optional[str] = None
     status: str  # complete | records_without_pdf | pdf_without_records | empty
     documents: List[DocumentCalendarDocItem] = []
 

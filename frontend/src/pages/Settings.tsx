@@ -22,8 +22,10 @@ import {
 } from '@/components/ui/dialog'
 import {
   BookmarkPlus,
+  Building2,
   Copy,
   FolderSync,
+  Image as ImageIcon,
   KeyRound,
   Layers,
   Pencil,
@@ -33,12 +35,63 @@ import {
   Settings as SettingsIcon,
   Shield,
   Trash2,
+  Upload,
   Webhook as WebhookIcon,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { PresetEditorModal } from '@/components/presets/PresetEditorModal'
 import { OperationalUnitsManager } from '@/components/operational-units/OperationalUnitsManager'
+
+const MAX_LOGO_DATA_URL_CHARS = 400_000
+
+async function resizeLogoToDataUrl(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Selecione um arquivo de imagem válido (PNG, JPG, WebP ou SVG).')
+  }
+  const objectUrl = URL.createObjectURL(file)
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image()
+      el.onload = () => resolve(el)
+      el.onerror = () => reject(new Error('Não foi possível ler a imagem selecionada.'))
+      el.src = objectUrl
+    })
+
+    const renderScaled = (maxHeight: number, mime: 'image/png' | 'image/jpeg', quality?: number) => {
+      const ratio = img.naturalHeight > maxHeight ? maxHeight / img.naturalHeight : 1
+      const maxWidth = 640
+      const widthRatio = img.naturalWidth * ratio > maxWidth ? maxWidth / img.naturalWidth : ratio
+      const w = Math.max(1, Math.round(img.naturalWidth * widthRatio))
+      const h = Math.max(1, Math.round(img.naturalHeight * widthRatio))
+      const canvas = document.createElement('canvas')
+      canvas.width = w
+      canvas.height = h
+      const ctx = canvas.getContext('2d')
+      if (!ctx) throw new Error('Falha ao inicializar canvas do navegador.')
+      if (mime === 'image/jpeg') {
+        ctx.fillStyle = '#ffffff'
+        ctx.fillRect(0, 0, w, h)
+      }
+      ctx.drawImage(img, 0, 0, w, h)
+      return canvas.toDataURL(mime, quality)
+    }
+
+    let dataUrl = renderScaled(160, 'image/png')
+    if (dataUrl.length > MAX_LOGO_DATA_URL_CHARS) {
+      dataUrl = renderScaled(110, 'image/png')
+    }
+    if (dataUrl.length > MAX_LOGO_DATA_URL_CHARS) {
+      dataUrl = renderScaled(160, 'image/jpeg', 0.88)
+    }
+    if (dataUrl.length > MAX_LOGO_DATA_URL_CHARS) {
+      throw new Error('A imagem é muito complexa/grande mesmo após redimensionamento (máx. 400 KB).')
+    }
+    return dataUrl
+  } finally {
+    URL.revokeObjectURL(objectUrl)
+  }
+}
 
 export function Settings() {
   const { user } = useAuth()
@@ -398,6 +451,139 @@ export function Settings() {
                     })
                   }
                   className="mt-1 font-mono text-xs"
+                />
+              </div>
+            </div>
+          </div>
+        </Card>
+
+        {/* Report Identity & Header Logo Customization */}
+        <Card className="shadow-2xs p-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="text-xs font-semibold flex items-center gap-1.5">
+                <Building2 className="size-4 text-primary" /> Identidade Visual e Cabeçalho dos Relatórios
+              </CardTitle>
+              <CardDescription className="text-[11px]">
+                Personalize o logotipo, nome do sistema, planta/departamento e emitente padrão exibidos nos relatórios PDF, HTML e Excel
+              </CardDescription>
+            </div>
+            <Button size="xs" variant="outline" onClick={handleSaveSettings} className="gap-1">
+              <Save className="size-3" /> Salvar Identidade
+            </Button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start text-xs">
+            {/* Logo Uploader + Preview */}
+            <div className="md:col-span-4 space-y-2 p-3 rounded-lg border bg-muted/20">
+              <label className="font-medium block text-foreground">Logotipo do Cabeçalho</label>
+              <div className="h-24 rounded-md border border-dashed bg-background flex items-center justify-center p-2 overflow-hidden">
+                {settingsData.report_logo_data_url ? (
+                  <img
+                    src={settingsData.report_logo_data_url}
+                    alt="Logotipo dos relatórios"
+                    className="max-h-20 max-w-full object-contain"
+                  />
+                ) : (
+                  <div className="text-center text-muted-foreground space-y-1">
+                    <ImageIcon className="size-6 mx-auto opacity-35" />
+                    <span className="text-[10px] block">Nenhum logo configurado</span>
+                  </div>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border bg-background hover:bg-muted text-[11px] font-medium cursor-pointer">
+                  <Upload className="size-3 text-primary" />
+                  <span>{settingsData.report_logo_data_url ? 'Trocar Logo' : 'Enviar Logo'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0]
+                      e.target.value = ''
+                      if (!file) return
+                      try {
+                        const pngUrl = await resizeLogoToDataUrl(file)
+                        setSettingsData((prev) =>
+                          prev ? { ...prev, report_logo_data_url: pngUrl } : prev
+                        )
+                        toast.success('Logo carregado! Clique em Salvar Preferências para persistir.')
+                      } catch (err: any) {
+                        toast.error(err?.message || 'Erro ao processar imagem de logo')
+                      }
+                    }}
+                  />
+                </label>
+
+                {settingsData.report_logo_data_url && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={() =>
+                      setSettingsData((prev) =>
+                        prev ? { ...prev, report_logo_data_url: null } : prev
+                      )
+                    }
+                    className="text-destructive hover:bg-destructive/10 h-7 px-2"
+                  >
+                    <Trash2 className="size-3 mr-1" /> Remover
+                  </Button>
+                )}
+              </div>
+              <span className="text-[10px] text-muted-foreground block">
+                Convertido automaticamente para PNG (altura máx. 160 px).
+              </span>
+            </div>
+
+            {/* Branding Text Metadata */}
+            <div className="md:col-span-8 grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="font-medium">Nome do Sistema</label>
+                <Input
+                  value={settingsData.report_system_name ?? 'ATC Vision'}
+                  onChange={(e) =>
+                    setSettingsData({ ...settingsData, report_system_name: e.target.value })
+                  }
+                  placeholder="ATC Vision"
+                  className="mt-1 text-xs"
+                />
+              </div>
+
+              <div>
+                <label className="font-medium">Empresa / Planta</label>
+                <Input
+                  value={settingsData.report_company_name ?? ''}
+                  onChange={(e) =>
+                    setSettingsData({ ...settingsData, report_company_name: e.target.value })
+                  }
+                  placeholder="Ex: Confiabilidade & Auditoria SAP PM"
+                  className="mt-1 text-xs"
+                />
+              </div>
+
+              <div>
+                <label className="font-medium">Departamento / Área</label>
+                <Input
+                  value={settingsData.report_department ?? ''}
+                  onChange={(e) =>
+                    setSettingsData({ ...settingsData, report_department: e.target.value })
+                  }
+                  placeholder="Ex: Manutenção Aciaria & Refino"
+                  className="mt-1 text-xs"
+                />
+              </div>
+
+              <div>
+                <label className="font-medium">Emitente Padrão</label>
+                <Input
+                  value={settingsData.report_author_default ?? ''}
+                  onChange={(e) =>
+                    setSettingsData({ ...settingsData, report_author_default: e.target.value })
+                  }
+                  placeholder="Ex: Equipe ATC / Nome do usuário"
+                  className="mt-1 text-xs"
                 />
               </div>
             </div>

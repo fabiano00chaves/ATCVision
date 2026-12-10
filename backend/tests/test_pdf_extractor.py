@@ -360,3 +360,43 @@ def test_real_sap_status_objetos_dual_defeito_conf_dedup_jump_elim_and_multispac
     assert o2.texto_confirmacao is not None
     assert o2.texto_confirmacao.count("REALIZADO") == 1
     assert "TROCA CONCLUIDA." in o2.texto_confirmacao
+
+
+def test_strip_sap_header_status_pollution_in_pf_and_objeto_desc():
+    """Ensures leaked SAP header/status tokens never pollute PF or Objeto short descriptions."""
+    from app.services.pdf_extractor import strip_sap_header_status_pollution
+
+    polluted_1 = (
+        "SENS: FREQ. 1 MESES (QUA) Ordem Programada Material e Ferramentas disponi "
+        "Ordem Confirmada Grupo de planejamento : Centro de trabalho"
+    )
+    assert strip_sap_header_status_pollution(polluted_1) == "SENS: FREQ. 1 MESES (QUA)"
+
+    polluted_2 = "Data de início 09.12.2026 Grupo de planejamento : 064 / AT00"
+    assert strip_sap_header_status_pollution(polluted_2) is None
+
+    doc = fitz.open()
+    pg = doc.new_page(width=595, height=842)
+    pg.insert_text((42, 30), "Manut.Corr.-Mau func 900005331452 INSPECAO TERMOGRAFICA PAINEL", fontsize=8.5)
+    pg.insert_text((42, 42), "Manutenção Corr. - 900040331452 INSPECAO TERMOGRAFICA PAINEL", fontsize=8.5)
+    pg.insert_text((42, 55), "Data de início 09.12.2026 Grupo de planejamento : 064 / AT00", fontsize=8.5)
+    pg.insert_text((42, 70), "Posição funcional : BT-ST-SLM1-01-03-04", fontsize=8.5)
+    pg.insert_text((42, 85), "Lista de objetos :", fontsize=8.5)
+    pg.insert_text(
+        (215, 100),
+        "SENS: FREQ. 1 MESES Ordem Programada Material e Ferramentas disponi Ordem Confirmada",
+        fontsize=8.5,
+    )
+    res = extract_from_document(doc)
+    doc.close()
+
+    assert len(res.occurrences) == 1
+    occ = res.occurrences[0]
+    if occ.descricao_curta_objeto:
+        assert "SENS: FREQ. 1 MESES" in occ.descricao_curta_objeto
+        assert "Ordem Programada" not in occ.descricao_curta_objeto
+        assert "Material e Ferramentas" not in occ.descricao_curta_objeto
+    if occ.descricao_posicao_funcional:
+        assert "Grupo de planejamento" not in occ.descricao_posicao_funcional
+        assert "Data de início" not in occ.descricao_posicao_funcional
+

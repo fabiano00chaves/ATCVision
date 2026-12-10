@@ -34,6 +34,7 @@ from app.schemas.document import (
     UploadResultItem,
 )
 from app.services.occurrence_service import (
+    compute_date_divergence,
     get_plant_tz,
     get_system_settings,
     ingest_pdf_file,
@@ -463,20 +464,41 @@ async def get_documents_calendar(
 
     years_set: Set[int] = {today_date.year, target_year}
 
-    # 1. Occurrences -> map id -> date and count per date in target_year
+    # 1. Occurrences -> map id -> date, count per date, and date-divergence telemetry in target_year
     occ_res = await db.execute(
-        select(Occurrence.id, Occurrence.data_abertura, Occurrence.abertura_timestamp)
+        select(
+            Occurrence.id,
+            Occurrence.data_abertura,
+            Occurrence.abertura_timestamp,
+            Occurrence.primeira_confirmacao_em,
+            Occurrence.ultima_confirmacao_em,
+        )
     )
     occ_dates_by_id: Dict[str, date] = {}
+    occ_div_by_id: Dict[str, tuple[int, date]] = {}
     occ_count_by_date: Dict[date, int] = {}
-    for occ_id, data_ab, ts_ab in occ_res.all():
+    div_count_by_date: Dict[date, int] = {}
+    div_sample_by_date: Dict[date, tuple[int, date]] = {}
+    for occ_id, data_ab, ts_ab, p_conf, u_conf in occ_res.all():
         d_val: Optional[date] = data_ab if data_ab is not None else _dt_to_plant_date(ts_ab)
         if d_val is None:
             continue
-        occ_dates_by_id[str(occ_id)] = d_val
+        occ_id_s = str(occ_id)
+        occ_dates_by_id[occ_id_s] = d_val
         years_set.add(d_val.year)
         if d_val.year == target_year:
             occ_count_by_date[d_val] = occ_count_by_date.get(d_val, 0) + 1
+            exec_dt = u_conf or p_conf
+            if exec_dt is not None:
+                exec_d = _dt_to_plant_date(exec_dt)
+                if exec_d is not None:
+                    diff_days = (exec_d - d_val).days
+                    if abs(diff_days) >= 30:
+                        occ_div_by_id[occ_id_s] = (diff_days, exec_d)
+                        div_count_by_date[d_val] = div_count_by_date.get(d_val, 0) + 1
+                        prev_sample = div_sample_by_date.get(d_val)
+                        if prev_sample is None or abs(diff_days) > abs(prev_sample[0]):
+                            div_sample_by_date[d_val] = (diff_days, exec_d)
 
     # 2. PDF documents -> occurrence counts and covered dates
     docs_res = await db.execute(select(PdfDocument))
@@ -557,6 +579,27 @@ async def get_documents_calendar(
         pdf_cnt = len(day_docs)
         with_bin_cnt = sum(1 for it in day_docs if it.has_binary)
         purged_cnt = pdf_cnt - with_bin_cnt
+        div_cnt = div_count_by_date.get(d_val, 0)
+
+        other_period_docs = [
+            it.filename
+            for it in day_docs
+            if (_dt_to_plant_date(it.report_period_start) or _dt_to_plant_date(it.emitted_at)) != d_val
+        ]
+        day_note: Optional[str] = None
+        if div_cnt > 0 and d_val in div_sample_by_date:
+            s_diff, s_exec = div_sample_by_date[d_val]
+            sign_str = f"+{s_diff}d" if s_diff >= 0 else f"{s_diff}d"
+            doc_hint = f", via {other_period_docs[0]}" if other_period_docs else ""
+            day_note = (
+                f"Observação de data: {div_cnt} ocorrência(s) aberta(s) nesta data com "
+                f"execução ≥30d depois (ex.: {sign_str} em {s_exec.strftime('%d/%m/%Y')}{doc_hint}). Apenas informativo."
+            )
+        elif occ_cnt > 0 and pdf_cnt > 0 and len(other_period_docs) == pdf_cnt:
+            hint_names = ", ".join(other_period_docs[:2])
+            day_note = (
+                f"Observação de data: registros desta data foram ingeridos via PDF de outra janela ({hint_names})."
+            )
 
         if occ_cnt > 0 and with_bin_cnt > 0:
             day_status = "complete"
@@ -577,6 +620,8 @@ async def get_documents_calendar(
                 pdf_count=pdf_cnt,
                 pdf_with_binary_count=with_bin_cnt,
                 pdf_purged_count=purged_cnt,
+                divergent_date_count=div_cnt,
+                note=day_note,
                 status=day_status,
                 documents=day_docs,
             )

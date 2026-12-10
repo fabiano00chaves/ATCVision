@@ -7,6 +7,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Info,
   Layers,
   MessageSquare,
   OctagonAlert,
@@ -18,7 +19,7 @@ import {
   Zap,
 } from 'lucide-react'
 import { cn, copyToClipboard } from '@/lib/utils'
-import { fmtDayLabel, fmtTime, parseNaive } from '@/lib/datetime'
+import { fmtDayLabel, fmtTime, getDateDivergenceInfo, parseNaive } from '@/lib/datetime'
 import { toast } from 'sonner'
 import { occurrencesApi } from '@/api'
 
@@ -214,6 +215,7 @@ export function OccurrenceCard({
   const openingDay = o.data_abertura?.split('T')[0]
   const confDay = o.ultima_confirmacao_em?.split('T')[0]
   const confOnDifferentDay = Boolean(openingDay && confDay && openingDay !== confDay)
+  const dateDivergence = getDateDivergenceInfo(o)
 
   return (
     <article
@@ -389,6 +391,15 @@ export function OccurrenceCard({
               <CheckCircle2 className="size-2.5" />
               <span>Cf:</span>
               <b>{confirmacaoLabel}</b>
+            </span>
+          )}
+          {dateDivergence && (
+            <span
+              className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-slate-500/10 text-slate-700 dark:text-sky-300 border border-slate-400/35 dark:border-sky-500/30 font-medium"
+              title={dateDivergence.tooltip}
+            >
+              <Info className="size-2.5 shrink-0 text-sky-600 dark:text-sky-400" />
+              <span>{dateDivergence.badgeLabel}</span>
             </span>
           )}
         </div>

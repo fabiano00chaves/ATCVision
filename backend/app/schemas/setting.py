@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+
+_LOGO_DATA_URL_RE = re.compile(r"^data:image/(?:png|jpeg|jpg);base64,[A-Za-z0-9+/=\s]+$", re.I)
 
 
 class SettingsPayload(BaseModel):
@@ -18,10 +22,29 @@ class SettingsPayload(BaseModel):
     storage_quota_mb: Optional[int] = Field(default=None, ge=1, le=10485760)
     storage_warning_pct: int = Field(default=75, ge=1, le=99)
     storage_critical_pct: int = Field(default=90, ge=2, le=100)
+    report_system_name: str = Field(default="ATC Vision", max_length=120)
+    report_company_name: str = Field(default="Confiabilidade & Auditoria SAP PM", max_length=160)
+    report_department: str = Field(default="", max_length=120)
+    report_author_default: str = Field(default="", max_length=120)
+    report_logo_data_url: Optional[str] = None
     specialty_rules: Dict[str, List[str]] = {
         "ELETRICA": ["STGEET", "ELET", "AUTOM", "058/AT00"],
         "MECANICA": ["STGEMT", "MEC", "184/AT00", "068/AT00"],
     }
+
+    @field_validator("report_logo_data_url")
+    @classmethod
+    def validate_report_logo_data_url(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        s = v.strip()
+        if not s:
+            return None
+        if len(s) > 700_000:
+            raise ValueError("A logomarca excede o tamanho máximo permitido (700.000 caracteres base64).")
+        if not _LOGO_DATA_URL_RE.match(s):
+            raise ValueError("Logomarca inválida: envie uma imagem PNG ou JPEG em data URL base64.")
+        return s
 
     @model_validator(mode="after")
     def validate_storage_thresholds(self) -> "SettingsPayload":

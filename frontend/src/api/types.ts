@@ -104,6 +104,8 @@ export interface DocumentCalendarDay {
   pdf_count: number
   pdf_with_binary_count: number
   pdf_purged_count: number
+  divergent_date_count?: number
+  note?: string | null
   status: DocumentCalendarDayStatus
   documents: DocumentCalendarDocItem[]
 }
@@ -612,6 +614,11 @@ export interface GenerateRequest extends ReportLayoutOptions {
   filters: ReportFilters
   occurrence_ids?: string[]
   preview?: boolean
+  system_name?: string
+  company_name?: string
+  department?: string
+  author_name?: string
+  include_logo?: boolean
 }
 
 export interface GenerateTextResult {
@@ -634,6 +641,11 @@ export interface Settings {
   storage_quota_mb?: number | null
   storage_warning_pct?: number
   storage_critical_pct?: number
+  report_system_name?: string
+  report_company_name?: string
+  report_department?: string
+  report_author_default?: string
+  report_logo_data_url?: string | null
 }
 
 export interface Facets {

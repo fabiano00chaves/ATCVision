@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import csv
 import html
 import io
@@ -8,7 +9,7 @@ import math
 import re
 import unicodedata
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -19,6 +20,8 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.pdfgen import canvas as rl_canvas
 from reportlab.platypus import (
     HRFlowable,
+    Image as RLImage,
+    KeepTogether,
     PageBreak,
     Paragraph,
     SimpleDocTemplate,
@@ -28,8 +31,8 @@ from reportlab.platypus import (
 )
 
 from app.db.models import Occurrence
-from app.services.occurrence_service import plant_now_naive
-from app.services.pdf_extractor import TIPO_LABELS, arvore_from_fl
+from app.services.occurrence_service import compute_date_divergence, plant_now_naive
+from app.services.pdf_extractor import TIPO_LABELS, arvore_from_fl, strip_sap_header_status_pollution
 
 FIELD_DEFINITIONS = [
     {"key": "nota_ordem", "label": "Nota / Ordem", "default": True},
@@ -193,7 +196,46 @@ def _pf_description(occ: Occurrence, fl_desc_map: Optional[Dict[str, str]] = Non
         desc = (fl_desc_map.get(occ.posicao_funcional.strip().upper()) or "").strip()
     if desc:
         desc = desc.splitlines()[0].strip()
+        desc = strip_sap_header_status_pollution(desc) or ""
     return desc
+
+
+def _date_divergence_note(occ: Any, threshold_days: int = 30) -> Tuple[Optional[int], Optional[str]]:
+    return compute_date_divergence(occ, threshold_days=threshold_days)
+
+
+_BRAND_LOGO_RE = re.compile(r"^data:(image/(?:png|jpeg|jpg));base64,([A-Za-z0-9+/=\s]+)$", re.I)
+
+
+def _resolve_brand_config(brand_config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    cfg = dict(brand_config or {})
+    return {
+        "system_name": str(cfg.get("system_name") or "ATC Vision").strip() or "ATC Vision",
+        "company_name": str(cfg.get("company_name") or "Confiabilidade & Auditoria SAP PM").strip()
+        or "Confiabilidade & Auditoria SAP PM",
+        "department": str(cfg.get("department") or "").strip(),
+        "author_name": str(cfg.get("author_name") or "").strip(),
+        "logo_data_url": cfg.get("logo_data_url"),
+    }
+
+
+def _decode_brand_logo(logo_data_url: Optional[str]) -> Optional[Tuple[str, bytes]]:
+    if not logo_data_url or not isinstance(logo_data_url, str):
+        return None
+    m = _BRAND_LOGO_RE.match(logo_data_url.strip())
+    if not m:
+        return None
+    mime = m.group(1).lower()
+    if mime == "image/jpg":
+        mime = "image/jpeg"
+    b64_data = re.sub(r"\s+", "", m.group(2))
+    try:
+        raw = base64.b64decode(b64_data, validate=True)
+    except Exception:
+        return None
+    if not raw or len(raw) > 600_000:
+        return None
+    return mime, raw
 
 
 def _winansi_safe(text: str) -> str:
@@ -674,9 +716,14 @@ def format_cell_value(
         p_conf = getattr(occ, "primeira_confirmacao_em", None)
         u_conf = getattr(occ, "ultima_confirmacao_em", None)
         if p_conf and u_conf and p_conf != u_conf:
-            return f"Ab: {ab}\n1ª Cf: {p_conf.strftime('%d/%m/%Y %H:%M')}\nÚlt. Cf: {u_conf.strftime('%d/%m/%Y %H:%M')}"
-        cf = u_conf.strftime("%d/%m/%Y %H:%M") if u_conf else "Sem conf."
-        return f"Ab: {ab}\nCf: {cf}"
+            base = f"Ab: {ab}\n1ª Cf: {p_conf.strftime('%d/%m/%Y %H:%M')}\nÚlt. Cf: {u_conf.strftime('%d/%m/%Y %H:%M')}"
+        else:
+            cf = u_conf.strftime("%d/%m/%Y %H:%M") if u_conf else "Sem conf."
+            base = f"Ab: {ab}\nCf: {cf}"
+        _, div_note = _date_divergence_note(occ)
+        if div_note:
+            return f"{base}\n{div_note}"
+        return base
 
     elif field_key == "tipo":
         raw_tipo = occ.tipo_ocorrencia or ""
@@ -879,11 +926,11 @@ def _build_pdf_card(
         badges.append("<font color='#0369a1'><b>REUNIÃO</b></font>")
     if occ.flag_relevante:
         badges.append("<font color='#047857'><b>RELEVANTE</b></font>")
-    if occ.flag_analisar:
+    if getattr(occ, "flag_analisar", False):
         badges.append("<font color='#6d28d9'><b>ANALISAR</b></font>")
     badges.append(f"<font color='#1e293b'><b>[{html.escape(_winansi_safe(esp_label))}]</b></font>")
 
-    hdr_right = Paragraph(" &nbsp;|&nbsp; ".join(badges), styles["card_hdr_right"])
+    hdr_right = Paragraph(" &nbsp;&nbsp;&nbsp; ".join(badges), styles["card_hdr_right"])
 
     col_w = available_width / float(ncols)
     if ncols == 2:
@@ -911,6 +958,23 @@ def _build_pdf_card(
     rows.append([Paragraph(title_html, styles["card_title"])] + [""] * last_col)
     t_styles.append(("SPAN", (0, 1), (last_col, 1)))
     t_styles.append(("LINEBELOW", (0, 1), (last_col, 1), 0.4, colors.HexColor("#e2e8f0")))
+
+    _, div_note = _date_divergence_note(occ)
+    if div_note:
+        obs_row_idx = len(rows)
+        rows.append(
+            [
+                Paragraph(
+                    f"<font color='#0369a1'><b>Obs. Data (Informativo):</b></font> "
+                    f"<font color='#334155'>{html.escape(_winansi_safe(div_note.replace('Obs. Data: ', '')))}</font>",
+                    styles["cell"],
+                )
+            ]
+            + [""] * last_col
+        )
+        t_styles.append(("SPAN", (0, obs_row_idx), (last_col, obs_row_idx)))
+        t_styles.append(("BACKGROUND", (0, obs_row_idx), (last_col, obs_row_idx), colors.HexColor("#f0f9ff")))
+        t_styles.append(("LINEBELOW", (0, obs_row_idx), (last_col, obs_row_idx), 0.35, colors.HexColor("#bae6fd")))
 
     header_covered = {"nota_ordem", "numero_nota", "numero_ordem", "titulo_resumo", "posicao_funcional"}
     meta_cells: List[Paragraph] = []
@@ -941,7 +1005,8 @@ def _build_pdf_card(
         )
 
     for start_i in range(0, len(meta_cells), ncols):
-        chunk = meta_cells[start_i : start_i + ncols]
+        chunk = list(meta_cells[start_i : start_i + ncols])
+        filled_count = len(chunk)
         while len(chunk) < ncols:
             chunk.append(Paragraph("", styles["cell"]))
         r_idx = len(rows)
@@ -949,6 +1014,8 @@ def _build_pdf_card(
         t_styles.append(("BACKGROUND", (0, r_idx), (last_col, r_idx), colors.HexColor("#f8fafc")))
         t_styles.append(("INNERGRID", (0, r_idx), (last_col, r_idx), 0.35, colors.HexColor("#e2e8f0")))
         t_styles.append(("LINEBELOW", (0, r_idx), (last_col, r_idx), 0.35, colors.HexColor("#e2e8f0")))
+        if filled_count < ncols and filled_count >= 1:
+            t_styles.append(("SPAN", (filled_count - 1, r_idx), (last_col, r_idx)))
 
     for f in narrative_fields:
         fk = f["key"]
@@ -997,6 +1064,7 @@ def generate_pdf_report(
     hide_empty_fields: bool = False,
     subtitle: Optional[str] = None,
     fl_desc_map: Optional[Dict[str, str]] = None,
+    brand_config: Optional[Dict[str, Any]] = None,
 ) -> bytes:
     buffer = io.BytesIO()
     is_portrait = (orientation or "landscape").strip().lower() == "portrait"
@@ -1011,20 +1079,30 @@ def generate_pdf_report(
     )
 
     base_styles = getSampleStyleSheet()
+    eyebrow_style = ParagraphStyle(
+        "ReportEyebrow",
+        parent=base_styles["Normal"],
+        fontName="Helvetica-Bold",
+        fontSize=8.0,
+        leading=10.5,
+        textColor=colors.HexColor("#0369a1"),
+    )
     title_style = ParagraphStyle(
         "ReportTitle",
         parent=base_styles["Heading1"],
         fontName="Helvetica-Bold",
-        fontSize=15,
-        leading=19,
+        fontSize=14.5,
+        leading=18,
         textColor=colors.HexColor("#0f172a"),
+        spaceBefore=1,
+        spaceAfter=1,
     )
     meta_style = ParagraphStyle(
         "ReportMeta",
         parent=base_styles["Normal"],
         fontName="Helvetica",
-        fontSize=8.5,
-        leading=12,
+        fontSize=8.2,
+        leading=11,
         textColor=colors.HexColor("#475569"),
     )
     subtitle_style = ParagraphStyle(
@@ -1106,28 +1184,86 @@ def generate_pdf_report(
     }
 
     story: List[Any] = []
+    brand = _resolve_brand_config(brand_config)
     now_str = plant_now_naive(tz_name).strftime("%d/%m/%Y %H:%M")
     kpis = compute_report_kpis(list(occurrences))
     mttr_str = f"{kpis['mttr_min']} min" if kpis["mttr_min"] is not None else "-"
     hh_hours = round(kpis["hh_total_min"] / 60.0, 1)
+    available_width = max(doc.width - 14, 400.0)
 
-    story.append(Paragraph(html.escape(_winansi_safe(header_title)), title_style))
+    eyebrow_parts = [brand["system_name"], brand["company_name"]]
+    if brand["department"]:
+        eyebrow_parts.append(brand["department"])
+    eyebrow_text = "  |  ".join(p for p in eyebrow_parts if p)
+
     clean_subtitle = (subtitle or "").strip()
+    meta_parts = [f"Gerado em: {now_str}"]
+    if brand["author_name"]:
+        meta_parts.append(f"Emitente: {brand['author_name']}")
+    meta_parts.append(f"Total de Ocorrências: {kpis['total']}")
+    meta_parts.append("Domínio: vision.fk.adm.br")
+    meta_line = "  |  ".join(meta_parts)
+
+    masthead_text_items: List[Any] = [
+        Paragraph(html.escape(_winansi_safe(eyebrow_text.upper())), eyebrow_style),
+        Paragraph(html.escape(_winansi_safe(header_title)), title_style),
+    ]
     if clean_subtitle:
-        story.append(Paragraph(html.escape(_winansi_safe(clean_subtitle)), subtitle_style))
-    story.append(
-        Paragraph(
-            html.escape(
-                _winansi_safe(
-                    f"Gerado em: {now_str} | Total de Ocorrências: {kpis['total']} | Domínio: vision.fk.adm.br"
-                )
-            ),
-            meta_style,
+        masthead_text_items.append(Paragraph(html.escape(_winansi_safe(clean_subtitle)), subtitle_style))
+    masthead_text_items.append(Paragraph(html.escape(_winansi_safe(meta_line)), meta_style))
+
+    logo_flowable = None
+    decoded_logo = _decode_brand_logo(brand.get("logo_data_url"))
+    if decoded_logo is not None:
+        try:
+            _, logo_bytes = decoded_logo
+            logo_flowable = RLImage(io.BytesIO(logo_bytes), width=92, height=44, kind="proportional")
+            logo_flowable.hAlign = "CENTER"
+        except Exception:
+            logo_flowable = None
+
+    if logo_flowable is not None:
+        logo_col_w = 104.0
+        text_col_w = max(available_width - logo_col_w, 280.0)
+        masthead_tbl = Table(
+            [[logo_flowable, masthead_text_items]],
+            colWidths=[logo_col_w, text_col_w],
         )
-    )
+        masthead_tbl.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f8fafc")),
+                    ("BOX", (0, 0), (-1, -1), 0.75, colors.HexColor("#cbd5e1")),
+                    ("LINEBELOW", (0, 0), (-1, 0), 1.8, colors.HexColor("#0284c7")),
+                    ("LINEAFTER", (0, 0), (0, 0), 0.5, colors.HexColor("#e2e8f0")),
+                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                    ("ALIGN", (0, 0), (0, 0), "CENTER"),
+                    ("TOPPADDING", (0, 0), (-1, -1), 6),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 7),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+                ]
+            )
+        )
+    else:
+        masthead_tbl = Table([[masthead_text_items]], colWidths=[available_width])
+        masthead_tbl.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f8fafc")),
+                    ("BOX", (0, 0), (-1, -1), 0.75, colors.HexColor("#cbd5e1")),
+                    ("LINEBELOW", (0, 0), (-1, 0), 1.8, colors.HexColor("#0284c7")),
+                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                    ("TOPPADDING", (0, 0), (-1, -1), 6),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 8),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+                ]
+            )
+        )
+    story.append(masthead_tbl)
     story.append(Spacer(1, 6))
 
-    available_width = max(doc.width - 14, 400.0)
     if show_kpis:
         kpi_cells = [
             Paragraph(f"<b>Total:</b> {kpis['total']}", kpi_style),
@@ -1317,10 +1453,20 @@ def generate_pdf_report(
                         hide_empty_fields=hide_empty_fields,
                         fl_desc_map=fl_desc_map,
                     )
-                    story.append(card)
-                    story.append(Spacer(1, 7))
+                    try:
+                        _, card_h = card.wrap(available_width, doc.height)
+                    except Exception:
+                        card_h = doc.height
+                    if card_h <= doc.height * 0.85:
+                        story.append(KeepTogether([card, Spacer(1, 7)]))
+                    else:
+                        story.append(card)
+                        story.append(Spacer(1, 7))
 
-    footer_left = f"{header_title} | Gerado em {now_str}"
+    footer_brand = brand["system_name"]
+    if brand["company_name"] and brand["company_name"].lower() not in footer_brand.lower():
+        footer_brand = f"{footer_brand} · {brand['company_name']}"
+    footer_left = f"{footer_brand} | {header_title} | Gerado em {now_str}"
     doc.build(
         story,
         canvasmaker=lambda *args, **kwargs: _NumberedCanvas(*args, footer_left=footer_left, **kwargs),
@@ -1354,6 +1500,7 @@ def generate_excel_report(
     show_kpis: bool = True,
     subtitle: Optional[str] = None,
     fl_desc_map: Optional[Dict[str, str]] = None,
+    brand_config: Optional[Dict[str, Any]] = None,
 ) -> bytes:
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -1363,23 +1510,42 @@ def generate_excel_report(
     )
 
     fields = _resolve_fields(selected_fields)
+    brand = _resolve_brand_config(brand_config)
     now_str = plant_now_naive(tz_name).strftime("%d/%m/%Y %H:%M")
     kpis = compute_report_kpis(list(occurrences))
     mttr_str = f"{kpis['mttr_min']} min" if kpis["mttr_min"] is not None else "-"
+    ordered = _order_occurrences(
+        occurrences,
+        grouping_field,
+        sort_key=sort_key,
+        area_order_map=area_order_map,
+        area_label_map=area_label_map,
+        fl_desc_map=fl_desc_map,
+    )
 
-    # Row 1: Title banner
-    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(fields))
+    has_datas_col = any(f["key"] == "datas_cronologia" for f in fields)
+    div_notes_by_occ = [_date_divergence_note(o)[1] for o in ordered]
+    include_obs_col = (not has_datas_col) and any(n is not None for n in div_notes_by_occ)
+    total_cols = len(fields) + (1 if include_obs_col else 0)
+
+    # Row 1: Brand + Title banner
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=total_cols)
     clean_subtitle = (subtitle or "").strip()
-    raw_title = f"{header_title} — {clean_subtitle} (Gerado: {now_str})" if clean_subtitle else f"{header_title} (Gerado: {now_str})"
+    brand_prefix = f"{brand['system_name']} — {brand['company_name']}"
+    if brand["department"]:
+        brand_prefix = f"{brand_prefix} ({brand['department']})"
+    title_core = f"{header_title} — {clean_subtitle}" if clean_subtitle else header_title
+    author_suffix = f" | Emitente: {brand['author_name']}" if brand["author_name"] else ""
+    raw_title = f"[{brand_prefix}] {title_core} (Gerado: {now_str}{author_suffix})"
     title_text = sanitize_excel_cell(raw_title)
     title_cell = ws.cell(row=1, column=1, value=title_text)
-    title_cell.font = Font(name="Calibri", size=14, bold=True, color="FFFFFF")
+    title_cell.font = Font(name="Calibri", size=13, bold=True, color="FFFFFF")
     title_cell.fill = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
     title_cell.alignment = Alignment(horizontal="center", vertical="center")
     ws.row_dimensions[1].height = 30
 
     # Row 2: Executive KPI summary banner (or compact scope summary when show_kpis=False)
-    ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=len(fields))
+    ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=total_cols)
     if show_kpis:
         kpi_text = sanitize_excel_cell(
             f"Total: {kpis['total']} | Panes: {kpis['pane_count']} ({int(round(kpis['pane_total_min']))} min) | "
@@ -1405,8 +1571,9 @@ def generate_excel_report(
         bottom=Side(style="thin", color="CBD5E1"),
     )
 
-    for col_idx, f in enumerate(fields, 1):
-        cell = ws.cell(row=header_row, column=col_idx, value=f["label"])
+    export_headers = [f["label"] for f in fields] + (["Observação de Data"] if include_obs_col else [])
+    for col_idx, lbl in enumerate(export_headers, 1):
+        cell = ws.cell(row=header_row, column=col_idx, value=lbl)
         cell.font = header_font
         cell.fill = header_fill
         cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
@@ -1416,16 +1583,9 @@ def generate_excel_report(
     # Data Rows
     pane_fill = PatternFill(start_color="FEE2E2", end_color="FEE2E2", fill_type="solid")
     jump_fill = PatternFill(start_color="FEF3C7", end_color="FEF3C7", fill_type="solid")
+    obs_date_fill = PatternFill(start_color="F0F9FF", end_color="F0F9FF", fill_type="solid")
     zebra_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
 
-    ordered = _order_occurrences(
-        occurrences,
-        grouping_field,
-        sort_key=sort_key,
-        area_order_map=area_order_map,
-        area_label_map=area_label_map,
-        fl_desc_map=fl_desc_map,
-    )
     row_safe_texts: List[List[str]] = []
 
     for offset_idx, occ in enumerate(ordered):
@@ -1450,13 +1610,25 @@ def generate_excel_report(
                 cell.font = Font(name="Calibri", size=9.5, bold=True, color="B45309")
             elif offset_idx % 2 == 1:
                 cell.fill = zebra_fill
+        if include_obs_col:
+            obs_text = sanitize_excel_cell(div_notes_by_occ[offset_idx] or "-")
+            row_vals.append(str(obs_text or "-"))
+            obs_cell = ws.cell(row=row_idx, column=total_cols, value=obs_text)
+            obs_cell.font = Font(name="Calibri", size=9.5, color="0369A1" if div_notes_by_occ[offset_idx] else "475569")
+            obs_cell.alignment = Alignment(vertical="top", wrap_text=True)
+            obs_cell.border = thin_border
+            if div_notes_by_occ[offset_idx]:
+                obs_cell.fill = obs_date_fill
+            elif offset_idx % 2 == 1:
+                obs_cell.fill = zebra_fill
         row_safe_texts.append(row_vals)
 
     # Smart column widths (skipping merged banner rows 1..2)
     col_widths: List[float] = []
-    for col_idx, f in enumerate(fields, 1):
-        min_w, max_w = _XLSX_WIDTH_BOUNDS.get(f["key"], (16, 48))
-        max_len = len(f["label"])
+    width_keys = [f["key"] for f in fields] + (["datas_cronologia"] if include_obs_col else [])
+    for col_idx, (w_key, hdr_lbl) in enumerate(zip(width_keys, export_headers), 1):
+        min_w, max_w = _XLSX_WIDTH_BOUNDS.get(w_key, (16, 48))
+        max_len = len(hdr_lbl)
         for row_vals in row_safe_texts:
             for line in row_vals[col_idx - 1].split("\n"):
                 max_len = max(max_len, len(line))
@@ -1472,15 +1644,20 @@ def generate_excel_report(
 
     # Freeze Title + KPI + Header rows and enable autofilter
     ws.freeze_panes = f"A{header_row + 1}"
-    ws.auto_filter.ref = f"A{header_row}:{openpyxl.utils.get_column_letter(len(fields))}{header_row + len(ordered)}"
+    ws.auto_filter.ref = f"A{header_row}:{openpyxl.utils.get_column_letter(total_cols)}{header_row + len(ordered)}"
 
     # Second sheet with structured KPIs
     ws_kpi = wb.create_sheet(title="Resumo KPIs")
     kpi_rows = [
         ("Indicador", "Valor"),
+        ("Sistema", sanitize_excel_cell(brand["system_name"])),
+        ("Empresa / Planta", sanitize_excel_cell(brand["company_name"])),
+        ("Departamento / Área", sanitize_excel_cell(brand["department"] or "-")),
+        ("Emitente", sanitize_excel_cell(brand["author_name"] or "-")),
         ("Título do Relatório", sanitize_excel_cell(header_title)),
         ("Gerado em", now_str),
         ("Total de Ocorrências", kpis["total"]),
+        ("Ocorrências com Obs. Data (≥30d)", sum(1 for n in div_notes_by_occ if n)),
         ("Total de Panes", kpis["pane_count"]),
         ("Minutos em Pane", kpis["pane_total_min"]),
         ("MTTR (min)", kpis["mttr_min"] if kpis["mttr_min"] is not None else "-"),
@@ -1536,9 +1713,12 @@ def generate_csv_report(
         area_label_map=area_label_map,
         fl_desc_map=fl_desc_map,
     )
+    has_datas_col = any(f["key"] == "datas_cronologia" for f in fields)
+    div_notes_by_occ = [_date_divergence_note(o)[1] for o in ordered]
+    include_obs_col = (not has_datas_col) and any(n is not None for n in div_notes_by_occ)
 
-    writer.writerow([f["label"] for f in fields])
-    for occ in ordered:
+    writer.writerow([f["label"] for f in fields] + (["Observação de Data"] if include_obs_col else []))
+    for idx_o, occ in enumerate(ordered):
         row = [
             str(
                 sanitize_excel_cell(
@@ -1549,6 +1729,8 @@ def generate_csv_report(
             ).replace("\n", " | ")
             for f in fields
         ]
+        if include_obs_col:
+            row.append(str(sanitize_excel_cell(div_notes_by_occ[idx_o] or "-")))
         writer.writerow(row)
 
     return output.getvalue()
@@ -1566,17 +1748,24 @@ def generate_whatsapp_teams_report(
     area_order_map: Optional[Dict[str, int]] = None,
     area_label_map: Optional[Dict[str, str]] = None,
     fl_desc_map: Optional[Dict[str, str]] = None,
+    brand_config: Optional[Dict[str, Any]] = None,
 ) -> str:
     now_str = plant_now_naive(tz_name).strftime("%d/%m/%Y %H:%M")
     kpis = compute_report_kpis(list(occurrences))
     mttr_str = f"{kpis['mttr_min']} min" if kpis["mttr_min"] is not None else "-"
     b = "**" if is_markdown else "*"
+    brand = _resolve_brand_config(brand_config)
+    brand_meta = f"{brand['system_name']} — {brand['company_name']}"
+    if brand["department"]:
+        brand_meta += f" ({brand['department']})"
+    author_part = f" | {b}Emitente:{b} {brand['author_name']}" if brand["author_name"] else ""
 
     if is_markdown:
         lines = [
             f"# {header_title}",
+            f"_{brand_meta}_",
             "",
-            f"- **Emissão:** {now_str} | **Total:** {kpis['total']} ocorrências",
+            f"- **Emissão:** {now_str}{author_part} | **Total:** {kpis['total']} ocorrências",
             f"- **Panes Operacionais:** {kpis['pane_count']} ({int(round(kpis['pane_total_min']))} min | MTTR: {mttr_str})",
             f"- **Jumps / Forces:** {kpis['jump_count']} ({kpis['jump_pendentes']} pendentes)",
             f"- **Foco ATC:** {kpis['relevant_count']} relevantes | {kpis['meeting_count']} em pauta | **HH Total:** {kpis['hh_total_min']} min",
@@ -1587,7 +1776,8 @@ def generate_whatsapp_teams_report(
     else:
         lines = [
             f"📊 *{header_title.upper()}*",
-            f"🗓️ *Emissão:* {now_str} | *Total:* {kpis['total']} ocorrências",
+            f"🏭 _{brand_meta}_",
+            f"🗓️ *Emissão:* {now_str}{author_part} | *Total:* {kpis['total']} ocorrências",
             "",
             f"🚨 *Panes Operacionais:* {kpis['pane_count']} ({int(round(kpis['pane_total_min']))} min | MTTR: {mttr_str})",
             f"⚠️ *Jumps / Forces:* {kpis['jump_count']} ({kpis['jump_pendentes']} pendentes)",
@@ -1656,12 +1846,21 @@ def generate_whatsapp_teams_report(
             lines.append(f"*{idx}. {pf}*{icon_header}")
 
         if use_selected:
+            has_datas_sel = any(f["key"] == "datas_cronologia" for f in fields)
             for f in fields:
                 val = format_cell_value(
                     occ, f["key"], include_comments=include_atc_comments, fl_desc_map=fl_desc_map
                 )
                 single_line = val.replace("\n", " | ")
                 lines.append(f"- {b}{f['label']}:{b} {single_line}" if is_markdown else f"   • *{f['label']}:* {single_line}")
+            if not has_datas_sel:
+                _, div_note = _date_divergence_note(occ)
+                if div_note:
+                    lines.append(
+                        f"- {b}Obs. Data:{b} {div_note.replace('Obs. Data: ', '')}"
+                        if is_markdown
+                        else f"   • ℹ️ *Obs. Data:* {div_note.replace('Obs. Data: ', '')}"
+                    )
         else:
             lines.append(
                 f"- {b}Nota:{b} {occ.numero_nota or '-'} | {b}Ordem:{b} {occ.numero_ordem or '-'}"
@@ -1673,6 +1872,13 @@ def generate_whatsapp_teams_report(
                 if is_markdown
                 else f"   • *Título:* {occ.titulo or '-'}"
             )
+            _, div_note = _date_divergence_note(occ)
+            if div_note:
+                lines.append(
+                    f"- {b}Obs. Data:{b} {div_note.replace('Obs. Data: ', '')}"
+                    if is_markdown
+                    else f"   • ℹ️ *Obs. Data:* {div_note.replace('Obs. Data: ', '')}"
+                )
             if pf_desc and not pf_code:
                 lines.append(
                     f"- {b}Local:{b} {pf_desc}"
@@ -1742,8 +1948,10 @@ def generate_html_report(
     hide_empty_fields: bool = False,
     subtitle: Optional[str] = None,
     fl_desc_map: Optional[Dict[str, str]] = None,
+    brand_config: Optional[Dict[str, Any]] = None,
 ) -> str:
     fields = _resolve_fields(selected_fields)
+    brand = _resolve_brand_config(brand_config)
     now_str = plant_now_naive(tz_name).strftime("%d/%m/%Y %H:%M")
     kpis = compute_report_kpis(list(occurrences))
     mttr_str = f"{kpis['mttr_min']} min" if kpis["mttr_min"] is not None else "-"
@@ -1863,9 +2071,21 @@ def generate_html_report(
                     badges.append('<span class="badge badge-relevant">RELEVANTE</span>')
                 if occ.flag_analisar:
                     badges.append('<span class="badge badge-analyze">ANALISAR</span>')
+                div_days, div_note = _date_divergence_note(occ)
+                if div_days is not None:
+                    sign_str = f"+{div_days}d" if div_days >= 0 else f"{div_days}d"
+                    badges.append(
+                        f'<span class="badge badge-obs-date" title="{html.escape(div_note or "")}">Obs. Data ({html.escape(sign_str)})</span>'
+                    )
                 badges.append(f'<span class="badge badge-esp">{html.escape(esp_label)}</span>')
 
                 pf_desc_html = ""
+                obs_date_html = (
+                    f'<div class="obs-date-note"><strong>Obs. Data (Informativo):</strong> '
+                    f'{html.escape((div_note or "").replace("Obs. Data: ", ""))}</div>'
+                    if div_note
+                    else ""
+                )
 
                 meta_items: List[str] = []
                 narrative_items: List[str] = []
@@ -1910,6 +2130,7 @@ def generate_html_report(
     <div class="occ-badges">{"".join(badges)}</div>
   </div>
   <div class="occ-title">{html.escape(occ.titulo or "(sem título)")}{pf_desc_html}</div>
+  {obs_date_html}
   {meta_grid_html}
   {narratives_html}
 </article>"""
@@ -1918,6 +2139,22 @@ def generate_html_report(
     body_content = "\n".join(body_blocks)
     clean_subtitle = (subtitle or "").strip()
     subtitle_html = f'<div class="subtitle">{html.escape(clean_subtitle)}</div>' if clean_subtitle else ""
+    eyebrow_parts = [brand["system_name"], brand["company_name"]]
+    if brand["department"]:
+        eyebrow_parts.append(brand["department"])
+    eyebrow_html = html.escape(" · ".join(p for p in eyebrow_parts if p))
+    decoded_logo = _decode_brand_logo(brand.get("logo_data_url"))
+    logo_html = (
+        f'<div class="masthead-logo-wrap"><img class="masthead-logo" src="{html.escape(str(brand["logo_data_url"]))}" alt="Logo" /></div>'
+        if decoded_logo is not None
+        else ""
+    )
+    meta_strip_parts = [f"Emitido em: {now_str}"]
+    if brand["author_name"]:
+        meta_strip_parts.append(f"Emitente: {html.escape(brand['author_name'])}")
+    meta_strip_parts.append(f"Total de Ocorrências: {kpis['total']}")
+    meta_strip_parts.append("Domínio: vision.fk.adm.br")
+    meta_strip_html = " &middot; ".join(meta_strip_parts)
     kpis_html = (
         f"""<div class="kpis">
       <div class="kpi"><b>Total</b><span>{kpis['total']}</span></div>
@@ -1942,11 +2179,16 @@ def generate_html_report(
   * {{ box-sizing: border-box; }}
   body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 24px auto; max-width: {container_max_width}; padding: 0 16px; background: #f8fafc; }}
   .container {{ max-width: {container_max_width}; margin: 0 auto; }}
-  .report-hdr {{ background: #fff; border: 1px solid #cbd5e1; border-radius: 10px; padding: 18px 20px; margin-bottom: 16px; }}
+  .report-hdr {{ background: #fff; border: 1px solid #cbd5e1; border-top: 3px solid #0284c7; border-radius: 10px; padding: 18px 20px; margin-bottom: 16px; }}
+  .masthead {{ display: flex; align-items: center; gap: 16px; margin-bottom: 12px; }}
+  .masthead-logo-wrap {{ flex-shrink: 0; border-right: 1px solid #e2e8f0; padding-right: 16px; display: flex; align-items: center; justify-content: center; }}
+  .masthead-logo {{ max-height: 52px; max-width: 140px; object-fit: contain; display: block; }}
+  .masthead-main {{ min-width: 0; flex: 1; }}
+  .masthead-eyebrow {{ font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: #0369a1; margin-bottom: 3px; }}
   h1 {{ font-size: 20px; margin: 0 0 4px 0; color: #0f172a; }}
   .subtitle {{ font-size: 13px; font-weight: 600; color: #334155; margin-bottom: 4px; }}
-  .meta {{ font-size: 12px; color: #64748b; margin-bottom: 14px; }}
-  .kpis {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }}
+  .meta {{ font-size: 12px; color: #64748b; margin-bottom: 0; }}
+  .kpis {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-top: 12px; }}
   .kpi {{ background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 12px; font-size: 12px; }}
   .kpi b {{ display: block; font-size: 11px; color: #64748b; text-transform: uppercase; margin-bottom: 2px; }}
   .kpi span {{ font-size: 14px; font-weight: 700; color: #0f172a; }}
@@ -1961,7 +2203,7 @@ def generate_html_report(
   .grp-row-kpi {{ font-weight: 500; font-size: 11px; color: #475569; }}
   .td-pane {{ color: #b91c1c; font-weight: 700; background: #fef2f2; }}
   .td-jump {{ color: #b45309; font-weight: 700; background: #fffbeb; }}
-  .occ-card {{ background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; margin-bottom: 12px; overflow: hidden; box-shadow: 0 1px 2px rgba(15,23,42,0.04); }}
+  .occ-card {{ background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; margin-bottom: 12px; overflow: hidden; box-shadow: 0 1px 2px rgba(15,23,42,0.04); break-inside: avoid; page-break-inside: avoid; }}
   .occ-hdr {{ background: #f1f5f9; border-bottom: 1px solid #cbd5e1; padding: 8px 12px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; page-break-after: avoid; }}
   .occ-hdr-left {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }}
   .occ-idx {{ background: #0f172a; color: #fff; font-weight: 700; padding: 2px 7px; border-radius: 4px; font-size: 11px; }}
@@ -1974,8 +2216,11 @@ def generate_html_report(
   .badge-meeting {{ background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; }}
   .badge-relevant {{ background: #d1fae5; color: #047857; border: 1px solid #a7f3d0; }}
   .badge-analyze {{ background: #ede9fe; color: #6d28d9; border: 1px solid #ddd6fe; }}
+  .badge-obs-date {{ background: #f0f9ff; color: #0369a1; border: 1px solid #bae6fd; }}
   .badge-esp {{ background: #e2e8f0; color: #1e293b; border: 1px solid #cbd5e1; }}
   .occ-title {{ padding: 10px 12px; font-size: 14px; font-weight: 700; color: #0f172a; border-bottom: 1px solid #e2e8f0; page-break-after: avoid; }}
+  .obs-date-note {{ padding: 6px 12px; background: #f0f9ff; border-bottom: 1px solid #bae6fd; font-size: 11.5px; color: #334155; }}
+  .obs-date-note strong {{ color: #0369a1; }}
   .card-sub {{ font-size: 12px; font-weight: 400; color: #475569; margin-top: 2px; }}
   .meta-grid {{ display: grid; grid-template-columns: {grid_columns_css}; gap: 6px 12px; padding: 8px 12px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; font-size: 12px; break-inside: avoid; }}
   .meta-lbl {{ font-weight: 600; color: #475569; }}
@@ -1989,7 +2234,7 @@ def generate_html_report(
   @media print {{
     body {{ background: #fff; margin: 0; max-width: none; padding: 0; }}
     .container {{ max-width: none; }}
-    .report-hdr, .occ-card {{ box-shadow: none; }}
+    .report-hdr, .occ-card {{ box-shadow: none; break-inside: avoid; page-break-inside: avoid; }}
     .occ-hdr, .occ-title, .meta-grid {{ break-inside: avoid; }}
     .group-page-break {{ page-break-before: always; break-before: page; margin-top: 0; border-top: none; }}
   }}
@@ -1998,9 +2243,15 @@ def generate_html_report(
 <body>
 <div class="container">
   <header class="report-hdr">
-    <h1>{html.escape(header_title)}</h1>
-    {subtitle_html}
-    <div class="meta">Gerado em: {now_str} &middot; Total de Ocorrências: {kpis['total']} &middot; Domínio: vision.fk.adm.br</div>
+    <div class="masthead">
+      {logo_html}
+      <div class="masthead-main">
+        <div class="masthead-eyebrow">{eyebrow_html}</div>
+        <h1>{html.escape(header_title)}</h1>
+        {subtitle_html}
+        <div class="meta">{meta_strip_html}</div>
+      </div>
+    </div>
     {kpis_html}
   </header>
   <main>
@@ -2022,8 +2273,10 @@ def generate_json_report(
     area_order_map: Optional[Dict[str, int]] = None,
     area_label_map: Optional[Dict[str, str]] = None,
     fl_desc_map: Optional[Dict[str, str]] = None,
+    brand_config: Optional[Dict[str, Any]] = None,
 ) -> str:
     fields = _resolve_fields(selected_fields)
+    brand = _resolve_brand_config(brand_config)
     now_str = plant_now_naive(tz_name).isoformat()
     kpis = compute_report_kpis(list(occurrences))
     ordered = _order_occurrences(
@@ -2093,6 +2346,8 @@ def generate_json_report(
                 "flag_relevante": occ.flag_relevante,
                 "flag_analisar": occ.flag_analisar,
                 "flag_destaque_reuniao": bool(getattr(occ, "flag_destaque_reuniao", False)),
+                "date_divergence_days": _date_divergence_note(occ)[0],
+                "date_divergence_note": _date_divergence_note(occ)[1],
                 "group": get_grouping_key(
                     occ,
                     grouping_field,
@@ -2105,6 +2360,12 @@ def generate_json_report(
 
     payload = {
         "header_title": header_title,
+        "brand": {
+            "system_name": brand["system_name"],
+            "company_name": brand["company_name"],
+            "department": brand["department"],
+            "author_name": brand["author_name"],
+        },
         "generated_at": now_str,
         "count": len(items),
         "grouping_field": grouping_field,

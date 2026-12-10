@@ -178,6 +178,33 @@ SAP_STATUS_PHRASES_RE = re.compile(
     r")\b",
     re.I,
 )
+SAP_DESC_POLLUTION_RE = re.compile(
+    r"(?:"
+    r"\bOrdem\s+(?:Planejada|Programada|Confirmada|Aberta|Encerrada)\b|"
+    r"\bMaterial\s+e\s+Ferramentas\s+dispon\w*\b|"
+    r"\bPlan\.?\s+Sem\s+Prog\w*\b|"
+    r"\bTecnicamente\s+Encerrada\b|"
+    r"\bA\s+ser\s+processada\b|"
+    r"\bImpedimentos\s+n[ãa]o(?:\s+Previstos)?\b|"
+    r"\bA[çc][ãa]o\s+de\s*Bloqueio\s+n[ãa]o\s+necess[áa]ria\b|"
+    r"\bGrupo\s+de\s+planejamento\s*(?::\s*(?:\d{3}\s*/?\s*[A-Z0-9]{2,4})?)?|"
+    r"\bCentro\s+de\s+trabalho\s*:?\s*(?:TURNO\s+[A-Z0-9]+|[A-Z0-9_-]{3,16})?|"
+    r"\bData\s+de\s+in[íi]cio\s*:?\s*(?:\d{2}\.\d{2}\.\d{4})?|"
+    r"\bData\s+da\s+abertura\s*:?\s*(?:\d{2}\.\d{2}\.\d{4})?|"
+    r"\bCreation\s+Time\s*:?\s*(?:\d{1,2}:\d{2}(?::\d{2})?)?|"
+    r"\bReportado\s+por\s*(?:\(pessoa\))?\s*:?"
+    r")",
+    re.I,
+)
+
+
+def strip_sap_header_status_pollution(value: str | None) -> str | None:
+    """Removes leaked SAP column/status phrases from short PF/object descriptions."""
+    if not value:
+        return None
+    cleaned = SAP_DESC_POLLUTION_RE.sub(" ", str(value))
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" -–|:,;")
+    return cleaned or None
 PRIO_STANDALONE_RE = re.compile(
     r"\s*(Imediat[oa]|Geral|Normal|Alta|M[ée]dia|Baixa|Urgente|Uma\s+vez|Anomalia\s+vermelha(?:\s+de\s+ronda\s+de\s+inspe[çc][ãa]o)?)\s*",
     re.I,
@@ -1149,9 +1176,11 @@ class RecordParser:
                 pieces.append(res)
                 desc_lines.append(ln)
         if pieces:
-            o.descricao_posicao_funcional = clean_spaces(" ".join(pieces))[:1000]
-            for ln in desc_lines:
-                self.add_box("descricao_posicao_funcional", ln)
+            cleaned_pf_desc = strip_sap_header_status_pollution(clean_spaces(" ".join(pieces)))
+            if cleaned_pf_desc:
+                o.descricao_posicao_funcional = cleaned_pf_desc[:1000]
+                for ln in desc_lines:
+                    self.add_box("descricao_posicao_funcional", ln)
 
     def _residual_text(self, ln: LineToken, hits: list[LabelHit]) -> str:
         """Line text without any label+value region (except posição funcional label itself)."""
@@ -1276,9 +1305,9 @@ class RecordParser:
             fl_raw = clean_spaces(cur.get("fl_raw", ""))
             fl_m = FL_CODE_RE.search(fl_raw)
             fl_code = normalize_functional_location(fl_m.group(1)) if fl_m else (normalize_functional_location(fl_raw) if fl_raw.upper().startswith("BT-") else None)
-            desc = clean_spaces(cur.get("desc_raw", "")) or None
+            desc = strip_sap_header_status_pollution(clean_spaces(cur.get("desc_raw", "")))
             equip = clean_spaces(cur.get("equip_raw", "")) or None
-            descr2 = clean_spaces(cur.get("descr2_raw", "")) or None
+            descr2 = strip_sap_header_status_pollution(clean_spaces(cur.get("descr2_raw", "")))
             if not (fl_code or desc or equip or descr2):
                 return
             if len(o.objetos) < 20:

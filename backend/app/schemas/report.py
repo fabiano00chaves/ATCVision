@@ -68,6 +68,11 @@ class GenerateReportRequest(BaseModel):
     include_atc_comments: Optional[bool] = None
     header_title: Optional[str] = None
     subtitle: Optional[str] = None
+    system_name: Optional[str] = None
+    company_name: Optional[str] = None
+    department: Optional[str] = None
+    author_name: Optional[str] = None
+    include_logo: bool = True
     orientation: Optional[ReportOrientation] = None
     page_break_per_group: Optional[bool] = None
     layout_mode: Optional[ReportLayoutMode] = None

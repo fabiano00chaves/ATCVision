@@ -219,6 +219,19 @@ async def generate_report(
     tz_name = sys_settings.get("timezone")
     area_order_map, area_label_map, _ = await load_unit_maps(db)
 
+    brand_config = {
+        "system_name": (req.system_name if req.system_name is not None else sys_settings.get("report_system_name"))
+        or "ATC Vision",
+        "company_name": (req.company_name if req.company_name is not None else sys_settings.get("report_company_name"))
+        or "Confiabilidade & Auditoria SAP PM",
+        "department": (req.department if req.department is not None else sys_settings.get("report_department")) or "",
+        "author_name": (
+            req.author_name if req.author_name is not None else sys_settings.get("report_author_default")
+        )
+        or (current_user.name or ""),
+        "logo_data_url": sys_settings.get("report_logo_data_url") if req.include_logo else None,
+    }
+
     fl_codes = {
         (o.posicao_funcional or "").strip().upper()
         for o in occurrences
@@ -259,6 +272,7 @@ async def generate_report(
             hide_empty_fields=resolved_hide_empty,
             subtitle=req.subtitle,
             fl_desc_map=fl_desc_map,
+            brand_config=brand_config,
         )
         return Response(
             content=pdf_bytes,
@@ -281,6 +295,7 @@ async def generate_report(
             show_kpis=resolved_show_kpis,
             subtitle=req.subtitle,
             fl_desc_map=fl_desc_map,
+            brand_config=brand_config,
         )
         return Response(
             content=xlsx_bytes,
@@ -324,6 +339,7 @@ async def generate_report(
             hide_empty_fields=resolved_hide_empty,
             subtitle=req.subtitle,
             fl_desc_map=fl_desc_map,
+            brand_config=brand_config,
         )
         return Response(
             content=html_text.encode("utf-8"),
@@ -343,6 +359,7 @@ async def generate_report(
             area_order_map=area_order_map,
             area_label_map=area_label_map,
             fl_desc_map=fl_desc_map,
+            brand_config=brand_config,
         )
         return Response(
             content=json_text.encode("utf-8"),
@@ -364,6 +381,7 @@ async def generate_report(
             area_order_map=area_order_map,
             area_label_map=area_label_map,
             fl_desc_map=fl_desc_map,
+            brand_config=brand_config,
         )
         return TextReportResponse(text=text, count=len(occurrences))
 

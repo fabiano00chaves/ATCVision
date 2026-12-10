@@ -21,6 +21,7 @@ from sqlalchemy import (
     desc,
     exists,
     func,
+    inspect as sa_inspect,
     not_,
     or_,
     select,
@@ -131,6 +132,62 @@ def compute_confirmation_bounds(
     return min(pool), max(pool)
 
 
+def _to_naive_date(val: Any) -> Optional[date]:
+    if val is None:
+        return None
+    if isinstance(val, datetime):
+        return val.date()
+    if isinstance(val, date):
+        return val
+    return None
+
+
+def compute_date_divergence(
+    occ: Any,
+    *,
+    threshold_days: int = 30,
+    primeira_conf: Optional[datetime] = None,
+    ultima_conf: Optional[datetime] = None,
+) -> Tuple[Optional[int], Optional[str]]:
+    """Returns (diff_days, observational_note) when Nota opening and execution/confirmation
+    dates differ by >= threshold_days (informational only, never critical).
+    """
+    open_d = _to_naive_date(getattr(occ, "data_abertura", None)) or _to_naive_date(
+        getattr(occ, "abertura_timestamp", None)
+    )
+    if open_d is None:
+        return None, None
+
+    exec_d = (
+        _to_naive_date(ultima_conf)
+        or _to_naive_date(getattr(occ, "ultima_confirmacao_em", None))
+        or _to_naive_date(primeira_conf)
+        or _to_naive_date(getattr(occ, "primeira_confirmacao_em", None))
+    )
+    if exec_d is None:
+        insp = sa_inspect(occ, raiseerr=False)
+        confs_loaded = (insp is None) or ("confirmations" not in insp.unloaded)
+        confs = (getattr(occ, "confirmations", None) or []) if confs_loaded else []
+        conf_dates = [_to_naive_date(getattr(c, "data_execucao", None)) for c in confs]
+        valid_dates = [d for d in conf_dates if d is not None]
+        if valid_dates:
+            exec_d = max(valid_dates)
+
+    if exec_d is None:
+        return None, None
+
+    diff_days = (exec_d - open_d).days
+    if abs(diff_days) < threshold_days:
+        return None, None
+
+    sign_str = f"+{diff_days}d" if diff_days >= 0 else f"{diff_days}d"
+    note = (
+        f"Obs. Data: Nota aberta em {open_d.strftime('%d/%m/%Y')}, "
+        f"execução em {exec_d.strftime('%d/%m/%Y')} ({sign_str})"
+    )
+    return diff_days, note
+
+
 def build_search_text(occ: Any, confirmations: Optional[Iterable[Any]] = None) -> str:
     parts = [
         getattr(occ, "titulo", None) or "",
@@ -179,6 +236,11 @@ async def get_system_settings(db: AsyncSession) -> Dict[str, Any]:
         "storage_quota_mb": None,
         "storage_warning_pct": 75,
         "storage_critical_pct": 90,
+        "report_system_name": "ATC Vision",
+        "report_company_name": "Confiabilidade & Auditoria SAP PM",
+        "report_department": "",
+        "report_author_default": "",
+        "report_logo_data_url": None,
         "specialty_rules": {
             "ELETRICA": ["STGEET", "ELET", "AUTOM", "058/AT00"],
             "MECANICA": ["STGEMT", "MEC", "184/AT00", "068/AT00"],

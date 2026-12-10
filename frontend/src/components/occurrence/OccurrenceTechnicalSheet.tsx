@@ -18,6 +18,7 @@ import {
   Copy,
   Eye,
   FileText,
+  Info,
   Layers,
   ListOrdered,
   Loader2,
@@ -38,7 +39,15 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn, copyToClipboard } from '@/lib/utils'
-import { fmtNaiveDate, fmtNaiveDateTime, fmtNaiveShort, fmtSystemDateTime, fmtTime, parseNaive } from '@/lib/datetime'
+import {
+  fmtNaiveDate,
+  fmtNaiveDateTime,
+  fmtNaiveShort,
+  fmtSystemDateTime,
+  fmtTime,
+  getDateDivergenceInfo,
+  parseNaive,
+} from '@/lib/datetime'
 import {
   useTechnicalSheetConfig,
   type TechnicalSheetSectionKey,
@@ -369,6 +378,7 @@ export function OccurrenceTechnicalSheet({
   const openingDay = o.data_abertura?.split('T')[0]
   const confDay = o.ultima_confirmacao_em?.split('T')[0]
   const confOnDifferentDay = Boolean(openingDay && confDay && openingDay !== confDay)
+  const dateDivergence = getDateDivergenceInfo(o)
 
   // Filter visible & applicable sections so Up/Down arrow disabled states align with visible cards
   const renderSection = (key: TechnicalSheetSectionKey, idx: number, totalKeys: number) => {
@@ -1438,6 +1448,21 @@ export function OccurrenceTechnicalSheet({
               )}
             </button>
           </div>
+
+          {dateDivergence && (
+            <div
+              className="flex items-start gap-2 px-2.5 py-1.5 rounded-lg bg-slate-500/10 border border-slate-400/35 dark:border-sky-500/30 text-[11px] text-slate-700 dark:text-sky-200"
+              title={dateDivergence.tooltip}
+            >
+              <Info className="size-3.5 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
+              <div className="min-w-0 leading-snug">
+                <span className="font-mono font-semibold">{dateDivergence.badgeLabel}</span>
+                <span className="text-muted-foreground block text-[10px]">
+                  {dateDivergence.tooltip}
+                </span>
+              </div>
+            </div>
+          )}
 
           {/* Triage & Operational Action Controls */}
           <div className="pt-2.5 border-t border-border/60 grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center gap-2">

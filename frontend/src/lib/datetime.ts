@@ -165,3 +165,57 @@ export function fmtHours(min: number | null | undefined): string {
   if (min == null) return '—'
   return `${(min / 60).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} h`
 }
+
+export interface DateDivergenceInput {
+  data_abertura?: string | null
+  abertura_timestamp?: string | null
+  primeira_confirmacao_em?: string | null
+  ultima_confirmacao_em?: string | null
+}
+
+export interface DateDivergenceInfo {
+  diffDays: number
+  signedDaysLabel: string
+  openingShort: string
+  execShort: string
+  openingDate: string
+  execDate: string
+  badgeLabel: string
+  tooltip: string
+}
+
+/**
+ * Computes informational date divergence when Note opening date and Order execution
+ * (confirmation) date differ by >= thresholdDays (default 30). Observational only.
+ */
+export function getDateDivergenceInfo(
+  occ: DateDivergenceInput | null | undefined,
+  thresholdDays = 30
+): DateDivergenceInfo | null {
+  if (!occ) return null
+  const openParts = parseNaive(occ.data_abertura || occ.abertura_timestamp)
+  const execParts = parseNaive(occ.ultima_confirmacao_em || occ.primeira_confirmacao_em)
+  if (!openParts || !execParts) return null
+
+  const openUtc = Date.UTC(openParts.y, openParts.mo - 1, openParts.d)
+  const execUtc = Date.UTC(execParts.y, execParts.mo - 1, execParts.d)
+  const diffDays = Math.round((execUtc - openUtc) / 86_400_000)
+  if (Math.abs(diffDays) < thresholdDays) return null
+
+  const openingShort = `${pad(openParts.d)}/${pad(openParts.mo)}`
+  const execShort = `${pad(execParts.d)}/${pad(execParts.mo)}`
+  const openingDate = `${openingShort}/${openParts.y}`
+  const execDate = `${execShort}/${execParts.y}`
+  const signedDaysLabel = `${diffDays >= 0 ? '+' : ''}${diffDays}d`
+
+  return {
+    diffDays,
+    signedDaysLabel,
+    openingShort,
+    execShort,
+    openingDate,
+    execDate,
+    badgeLabel: `Obs. Data: ${signedDaysLabel} (Nota ${openingShort} → Exec. ${execShort})`,
+    tooltip: `Diferença entre abertura da Nota (${openingDate}) e execução da Ordem (${execDate}) — apenas observação (possível defasagem de registro).`,
+  }
+}
