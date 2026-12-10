@@ -726,6 +726,9 @@ async def ingest_pdf_file(
     file_path: Path,
     original_filename: str,
     source: str = "MANUAL_UPLOAD",
+    *,
+    out_stats: Optional[Dict[str, Any]] = None,
+    preextracted: Optional[Tuple[ExtractionResult, bool, List[str], Optional[Path]]] = None,
 ) -> Tuple[Optional[PdfDocument], int, int, str]:
     """Ingests a PDF file into the database.
     Returns (PdfDocument or None, created_count, updated_count, status_message).
@@ -736,6 +739,10 @@ async def ingest_pdf_file(
     dup_res = await db.execute(select(PdfDocument).where(PdfDocument.file_hash_sha256 == file_hash))
     existing_doc = dup_res.scalar_one_or_none()
     if existing_doc:
+        if out_stats is not None:
+            out_stats["occurrences_extracted"] = 0
+            out_stats["ocr_applied"] = bool(existing_doc.ocr_applied)
+            out_stats["parse_warnings"] = list(existing_doc.parse_warnings or [])
         return existing_doc, 0, 0, "duplicate"
 
     sys_settings = await get_system_settings(db)
@@ -765,19 +772,28 @@ async def ingest_pdf_file(
         if file_path != target_storage:
             shutil.copy2(file_path, target_storage)
 
-        # OCR step if needed
-        viewable_path, ocr_applied, ocr_warnings = ensure_text_layer(
-            target_storage, ocr_storage, enabled=ocr_enabled, min_chars_per_page=ocr_min_chars
-        )
+        if preextracted is not None:
+            extraction, ocr_applied, ocr_warnings, pre_ocr_path = preextracted
+            if ocr_applied and pre_ocr_path and pre_ocr_path.exists() and pre_ocr_path != ocr_storage:
+                shutil.copy2(pre_ocr_path, ocr_storage)
+        else:
+            # OCR step if needed
+            viewable_path, ocr_applied, ocr_warnings = ensure_text_layer(
+                target_storage, ocr_storage, enabled=ocr_enabled, min_chars_per_page=ocr_min_chars
+            )
 
-        # Extract data from viewable PDF (preserves coordinate alignment)
-        with fitz.open(viewable_path) as doc:
-            extraction = extract_from_document(doc, specialty_rules=specialty_rules)
+            # Extract data from viewable PDF (preserves coordinate alignment)
+            with fitz.open(viewable_path) as doc:
+                extraction = extract_from_document(doc, specialty_rules=specialty_rules)
     except Exception as exc:
         _cleanup_partial_files()
         raise exc
 
     all_warnings = ocr_warnings + extraction.warnings
+    if out_stats is not None:
+        out_stats["occurrences_extracted"] = len(extraction.occurrences)
+        out_stats["ocr_applied"] = bool(ocr_applied)
+        out_stats["parse_warnings"] = list(all_warnings)
 
     pdf_doc = PdfDocument(
         filename=_clamp_str(original_filename, 255) or original_filename[:255],

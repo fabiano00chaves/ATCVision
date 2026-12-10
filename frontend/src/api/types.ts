@@ -187,13 +187,86 @@ export interface DocumentReprocessResult {
   items: DocumentReprocessItem[]
 }
 
+export type UploadConflictDecision = 'keep_old' | 'keep_new' | 'merge'
+export type UploadConflictMode = 'ask' | 'merge'
+export type UploadAlertLevel = 'none' | 'info' | 'warning' | 'error'
+export type UploadResultStatus =
+  | 'created'
+  | 'success'
+  | 'warning'
+  | 'duplicate'
+  | 'conflict'
+  | 'discarded'
+  | 'error'
+
+export interface ConflictExistingDoc {
+  document_id: string
+  filename: string
+  uploaded_at?: string | null
+  report_period_start?: string | null
+  report_period_end?: string | null
+  occurrences_count: number
+  file_size_bytes: number
+}
+
+export interface ConflictFieldChange {
+  field: string
+  label: string
+  old_value?: string | null
+  new_value?: string | null
+}
+
+export interface ConflictChangedItem {
+  unique_sap_key: string
+  numero_nota?: string | null
+  numero_ordem?: string | null
+  titulo?: string | null
+  changed_fields: ConflictFieldChange[]
+}
+
+export interface ConflictDiff {
+  added_count: number
+  changed_count: number
+  unchanged_count: number
+  only_in_old_count: number
+  added_samples: string[]
+  only_in_old_samples: string[]
+  changed_items: ConflictChangedItem[]
+}
+
+export interface ConflictNewSummary {
+  filename: string
+  file_size_bytes: number
+  report_period_start?: string | null
+  report_period_end?: string | null
+  occurrences_extracted: number
+  ocr_applied: boolean
+  sample_keys: string[]
+}
+
+export interface DocumentConflict {
+  pending_id: string
+  reasons: string[]
+  existing_documents: ConflictExistingDoc[]
+  new_summary: ConflictNewSummary
+  diff_summary: ConflictDiff
+}
+
 export interface UploadResultItem {
   filename: string
-  status: 'created' | 'duplicate' | 'error'
-  document?: PdfDocument
+  status: UploadResultStatus
+  document?: PdfDocument | null
   occurrences_created: number
   occurrences_updated: number
-  error?: string
+  occurrences_extracted?: number
+  alert_level?: UploadAlertLevel
+  alert_codes?: string[]
+  alerts?: string[]
+  parse_warnings?: string[]
+  ocr_applied?: boolean
+  duplicate_of?: ConflictExistingDoc | null
+  conflict?: DocumentConflict | null
+  error?: string | null
 }
 
 export interface UploadResult {

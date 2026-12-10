@@ -45,7 +45,10 @@ import type {
   ReportTemplate,
   ReportTemplateInput,
   Settings,
+  UploadConflictDecision,
+  UploadConflictMode,
   UploadResult,
+  UploadResultItem,
   User,
   Webhook,
   WebhookInput,
@@ -93,11 +96,21 @@ export const documentsApi = {
       method: 'DELETE',
       query: { purge_only, delete_occurrences },
     }),
-  upload: (files: File[], onProgress?: (f: number) => void) => {
+  upload: (
+    files: File[],
+    onProgress?: (f: number) => void,
+    conflictMode: UploadConflictMode = 'ask'
+  ) => {
     const fd = new FormData()
     for (const f of files) fd.append('files', f, f.name)
+    fd.append('conflict_mode', conflictMode)
     return uploadWithProgress<UploadResult>('/documents/upload', fd, onProgress)
   },
+  resolveConflict: (pendingId: string, decision: UploadConflictDecision) =>
+    request<UploadResultItem>('/documents/resolve-conflict', {
+      method: 'POST',
+      json: { pending_id: pendingId, decision },
+    }),
 }
 
 // ---------------- Occurrences ----------------

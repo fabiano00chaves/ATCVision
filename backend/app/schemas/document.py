@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel
 
 
@@ -30,13 +30,79 @@ class PdfDocumentOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class ConflictExistingDocOut(BaseModel):
+    document_id: str
+    filename: str
+    uploaded_at: Optional[datetime] = None
+    report_period_start: Optional[datetime] = None
+    report_period_end: Optional[datetime] = None
+    occurrences_count: int = 0
+    file_size_bytes: int = 0
+
+
+class ConflictFieldChangeOut(BaseModel):
+    field: str
+    label: str
+    old_value: Optional[str] = None
+    new_value: Optional[str] = None
+
+
+class ConflictChangedItemOut(BaseModel):
+    unique_sap_key: str
+    numero_nota: Optional[str] = None
+    numero_ordem: Optional[str] = None
+    titulo: Optional[str] = None
+    changed_fields: List[ConflictFieldChangeOut] = []
+
+
+class ConflictDiffOut(BaseModel):
+    added_count: int = 0
+    changed_count: int = 0
+    unchanged_count: int = 0
+    only_in_old_count: int = 0
+    added_samples: List[str] = []
+    only_in_old_samples: List[str] = []
+    changed_items: List[ConflictChangedItemOut] = []
+
+
+class ConflictNewSummaryOut(BaseModel):
+    filename: str
+    file_size_bytes: int = 0
+    report_period_start: Optional[datetime] = None
+    report_period_end: Optional[datetime] = None
+    occurrences_extracted: int = 0
+    ocr_applied: bool = False
+    sample_keys: List[str] = []
+
+
+class DocumentConflictOut(BaseModel):
+    pending_id: str
+    reasons: List[str] = []
+    existing_documents: List[ConflictExistingDocOut] = []
+    new_summary: ConflictNewSummaryOut
+    diff_summary: ConflictDiffOut
+
+
 class UploadResultItem(BaseModel):
     filename: str
-    status: str  # created | duplicate | error
+    status: str  # created | duplicate | conflict | discarded | error
     document: Optional[PdfDocumentOut] = None
     occurrences_created: int = 0
     occurrences_updated: int = 0
+    occurrences_extracted: int = 0
+    alert_level: str = "none"  # none | info | warning | error
+    alert_codes: List[str] = []
+    alerts: List[str] = []
+    parse_warnings: List[str] = []
+    ocr_applied: bool = False
+    duplicate_of: Optional[ConflictExistingDocOut] = None
+    conflict: Optional[DocumentConflictOut] = None
     error: Optional[str] = None
+
+
+class ResolveConflictRequest(BaseModel):
+    pending_id: str
+    decision: Literal["keep_old", "keep_new", "merge"]
 
 
 class UploadResult(BaseModel):

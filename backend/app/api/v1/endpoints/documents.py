@@ -5,8 +5,8 @@ import os
 import shutil
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Set
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from typing import Any, Dict, List, Literal, Optional, Set
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
 from sqlalchemy import delete, desc, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,6 +18,7 @@ from app.db.models import Occurrence, OccurrencePdfMapping, PdfDocument, User
 from app.db.session import get_db
 from app.schemas.common import PaginatedResponse
 from app.schemas.document import (
+    ConflictExistingDocOut,
     DocumentCalendarDayOut,
     DocumentCalendarDocItem,
     DocumentCalendarOut,
@@ -30,10 +31,12 @@ from app.schemas.document import (
     DocumentReprocessRequest,
     DocumentStatsOut,
     PdfDocumentOut,
+    ResolveConflictRequest,
     UploadResult,
     UploadResultItem,
 )
 from app.services.occurrence_service import (
+    calculate_sha256,
     compute_date_divergence,
     get_plant_tz,
     get_system_settings,
@@ -42,6 +45,16 @@ from app.services.occurrence_service import (
     plant_now_naive,
     reprocess_documents,
     reprocess_pdf_document,
+)
+from app.services.upload_conflict_service import (
+    build_existing_doc_out,
+    build_upload_alerts,
+    cleanup_pending_conflict,
+    extract_atc_snapshots,
+    inspect_pdf_for_upload_conflict,
+    load_pending_conflict,
+    reapply_atc_snapshots,
+    save_pending_conflict,
 )
 from app.services.webhook_service import trigger_webhooks
 
@@ -194,9 +207,37 @@ async def remove_document_occurrences(db: AsyncSession, doc_id: str) -> int:
     return cnt
 
 
+async def _build_pdf_document_out(db: AsyncSession, doc: PdfDocument) -> PdfDocumentOut:
+    occ_cnt_res = await db.execute(
+        select(func.count(OccurrencePdfMapping.id)).where(
+            OccurrencePdfMapping.pdf_document_id == doc.id
+        )
+    )
+    occ_cnt = int(occ_cnt_res.scalar() or 0)
+    has_bin, sz = get_doc_file_info(doc)
+    return PdfDocumentOut(
+        id=doc.id,
+        filename=doc.filename,
+        file_hash_sha256=doc.file_hash_sha256,
+        report_period_start=doc.report_period_start,
+        report_period_end=doc.report_period_end,
+        emitted_at=doc.emitted_at,
+        page_count=doc.page_count,
+        ocr_applied=doc.ocr_applied,
+        ingestion_source=doc.ingestion_source,
+        created_at=doc.created_at,
+        occurrence_count=occ_cnt,
+        file_size_bytes=sz,
+        has_binary=has_bin,
+        parse_warnings=doc.parse_warnings or [],
+        page_sizes=doc.page_sizes or [],
+    )
+
+
 @router.post("/upload", response_model=UploadResult)
 async def upload_documents(
     files: List[UploadFile] = File(...),
+    conflict_mode: Literal["merge", "ask"] = Form("merge"),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -207,11 +248,16 @@ async def upload_documents(
         # Validate magic bytes (%PDF-)
         header_bytes = await file.read(5)
         if not header_bytes.startswith(b"%PDF-"):
+            err_msg = "Arquivo inválido. Deve ser um PDF com cabeçalho válido (%PDF-)."
+            lvl, codes, alerts = build_upload_alerts(status="error", error=err_msg)
             results.append(
                 UploadResultItem(
                     filename=filename,
                     status="error",
-                    error="Arquivo inválido. Deve ser um PDF com cabeçalho válido (%PDF-).",
+                    error=err_msg,
+                    alert_level=lvl,
+                    alert_codes=codes,
+                    alerts=alerts,
                 )
             )
             continue
@@ -220,6 +266,7 @@ async def upload_documents(
         settings.STORAGE_DIR.mkdir(parents=True, exist_ok=True)
         # Limit max body size: MAX_UPLOAD_SIZE_MB
         temp_path = settings.STORAGE_DIR / f"temp_{os.urandom(8).hex()}_{filename}"
+        pre_ocr_file: Optional[Path] = None
         total_read = 0
         max_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
 
@@ -234,44 +281,121 @@ async def upload_documents(
                         )
                     f_out.write(chunk)
 
+            file_hash = calculate_sha256(temp_path)
+            dup_res = await db.execute(select(PdfDocument).where(PdfDocument.file_hash_sha256 == file_hash))
+            existing_dup = dup_res.scalar_one_or_none()
+            if existing_dup:
+                if temp_path.exists():
+                    try:
+                        os.remove(temp_path)
+                    except OSError:
+                        pass
+                doc_out = await _build_pdf_document_out(db, existing_dup)
+                dup_info = build_existing_doc_out(existing_dup, doc_out.occurrence_count)
+                parse_warns = list(existing_dup.parse_warnings or [])
+                lvl, codes, alerts = build_upload_alerts(
+                    status="duplicate",
+                    occurrences_extracted=doc_out.occurrence_count,
+                    parse_warnings=parse_warns,
+                    ocr_applied=bool(existing_dup.ocr_applied),
+                    duplicate_of=dup_info,
+                )
+                results.append(
+                    UploadResultItem(
+                        filename=filename,
+                        status="duplicate",
+                        document=doc_out,
+                        occurrences_created=0,
+                        occurrences_updated=0,
+                        occurrences_extracted=doc_out.occurrence_count,
+                        alert_level=lvl,
+                        alert_codes=codes,
+                        alerts=alerts,
+                        parse_warnings=parse_warns,
+                        ocr_applied=bool(existing_dup.ocr_applied),
+                        duplicate_of=dup_info,
+                    )
+                )
+                continue
+
+            preextracted = None
+            if conflict_mode == "ask":
+                (
+                    extraction,
+                    ocr_applied_pre,
+                    all_warnings_pre,
+                    pre_ocr_file,
+                    conflict_out,
+                    conflict_doc_ids,
+                ) = await inspect_pdf_for_upload_conflict(
+                    db,
+                    temp_path,
+                    filename,
+                    file_hash,
+                    total_read,
+                    conflict_mode="ask",
+                )
+                if conflict_out is not None:
+                    save_pending_conflict(
+                        pending_id=conflict_out.pending_id,
+                        temp_pdf_path=temp_path,
+                        pre_ocr_path=pre_ocr_file,
+                        filename=filename,
+                        file_size_bytes=total_read,
+                        file_hash=file_hash,
+                        conflict_doc_ids=conflict_doc_ids,
+                    )
+                    lvl, codes, alerts = build_upload_alerts(
+                        status="conflict",
+                        occurrences_extracted=len(extraction.occurrences),
+                        parse_warnings=all_warnings_pre,
+                        ocr_applied=ocr_applied_pre,
+                        conflict=conflict_out,
+                    )
+                    results.append(
+                        UploadResultItem(
+                            filename=filename,
+                            status="conflict",
+                            occurrences_extracted=len(extraction.occurrences),
+                            alert_level=lvl,
+                            alert_codes=codes,
+                            alerts=alerts,
+                            parse_warnings=all_warnings_pre,
+                            ocr_applied=ocr_applied_pre,
+                            conflict=conflict_out,
+                        )
+                    )
+                    continue
+                preextracted = (extraction, ocr_applied_pre, all_warnings_pre, pre_ocr_file)
+
+            ingest_stats: Dict[str, Any] = {}
             doc, created, updated, st = await ingest_pdf_file(
-                db, temp_path, filename, source="MANUAL_UPLOAD"
+                db,
+                temp_path,
+                filename,
+                source="MANUAL_UPLOAD",
+                out_stats=ingest_stats,
+                preextracted=preextracted,
             )
 
-            # Clean temp file if it's different from final storage
+            # Clean temp files if different from final storage
             if temp_path.exists() and doc and str(temp_path) != doc.storage_path:
                 try:
                     os.remove(temp_path)
                 except OSError:
                     pass
+            if pre_ocr_file and pre_ocr_file.exists():
+                try:
+                    os.remove(pre_ocr_file)
+                except OSError:
+                    pass
 
             doc_out = None
+            dup_info = None
             if doc:
-                occ_cnt_res = await db.execute(
-                    select(func.count(OccurrencePdfMapping.id)).where(
-                        OccurrencePdfMapping.pdf_document_id == doc.id
-                    )
-                )
-                occ_cnt = occ_cnt_res.scalar() or 0
-                has_bin, sz = get_doc_file_info(doc)
-                doc_out = PdfDocumentOut(
-                    id=doc.id,
-                    filename=doc.filename,
-                    file_hash_sha256=doc.file_hash_sha256,
-                    report_period_start=doc.report_period_start,
-                    report_period_end=doc.report_period_end,
-                    emitted_at=doc.emitted_at,
-                    page_count=doc.page_count,
-                    ocr_applied=doc.ocr_applied,
-                    ingestion_source=doc.ingestion_source,
-                    created_at=doc.created_at,
-                    occurrence_count=occ_cnt,
-                    file_size_bytes=sz,
-                    has_binary=has_bin,
-                    parse_warnings=doc.parse_warnings or [],
-                    page_sizes=doc.page_sizes or [],
-                )
-
+                doc_out = await _build_pdf_document_out(db, doc)
+                if st == "duplicate":
+                    dup_info = build_existing_doc_out(doc, doc_out.occurrence_count)
                 if st == "created":
                     await trigger_webhooks(
                         db,
@@ -285,6 +409,19 @@ async def upload_documents(
                         },
                     )
 
+            occs_extracted = int(
+                ingest_stats.get("occurrences_extracted", doc_out.occurrence_count if doc_out else 0)
+            )
+            ocr_flag = bool(ingest_stats.get("ocr_applied", doc.ocr_applied if doc else False))
+            parse_warns = list(ingest_stats.get("parse_warnings", doc.parse_warnings if doc else []))
+            lvl, codes, alerts = build_upload_alerts(
+                status=st,
+                occurrences_extracted=occs_extracted,
+                parse_warnings=parse_warns,
+                ocr_applied=ocr_flag,
+                duplicate_of=dup_info,
+            )
+
             results.append(
                 UploadResultItem(
                     filename=filename,
@@ -292,31 +429,170 @@ async def upload_documents(
                     document=doc_out,
                     occurrences_created=created,
                     occurrences_updated=updated,
+                    occurrences_extracted=occs_extracted,
+                    alert_level=lvl,
+                    alert_codes=codes,
+                    alerts=alerts,
+                    parse_warnings=parse_warns,
+                    ocr_applied=ocr_flag,
+                    duplicate_of=dup_info,
                 )
             )
 
         except HTTPException:
-            if temp_path.exists():
-                try:
-                    os.remove(temp_path)
-                except OSError:
-                    pass
+            for p_tmp in (temp_path, pre_ocr_file):
+                if p_tmp and p_tmp.exists():
+                    try:
+                        os.remove(p_tmp)
+                    except OSError:
+                        pass
             raise
         except Exception as exc:
-            if temp_path.exists():
-                try:
-                    os.remove(temp_path)
-                except OSError:
-                    pass
+            for p_tmp in (temp_path, pre_ocr_file):
+                if p_tmp and p_tmp.exists():
+                    try:
+                        os.remove(p_tmp)
+                    except OSError:
+                        pass
+            err_msg = str(exc)
+            lvl, codes, alerts = build_upload_alerts(status="error", error=err_msg)
             results.append(
                 UploadResultItem(
                     filename=filename,
                     status="error",
-                    error=str(exc),
+                    error=err_msg,
+                    alert_level=lvl,
+                    alert_codes=codes,
+                    alerts=alerts,
                 )
             )
 
     return UploadResult(results=results)
+
+
+@router.post("/resolve-conflict", response_model=UploadResultItem)
+async def resolve_upload_conflict(
+    req: ResolveConflictRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    try:
+        meta, pending_pdf_path, _pending_ocr_path = load_pending_conflict(req.pending_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    filename = str(meta.get("filename") or "relatorio.pdf")
+    conflict_doc_ids = [str(did) for did in (meta.get("conflict_doc_ids") or []) if did]
+
+    if req.decision == "keep_old":
+        cleanup_pending_conflict(req.pending_id)
+        lvl, codes, alerts = build_upload_alerts(status="discarded")
+        return UploadResultItem(
+            filename=filename,
+            status="discarded",
+            alert_level=lvl,
+            alert_codes=codes,
+            alerts=alerts,
+        )
+
+    old_disk_paths: List[str] = []
+    affected_fl_codes: Set[str] = set()
+    atc_snapshots: List[Dict[str, Any]] = []
+
+    if req.decision == "keep_new" and conflict_doc_ids:
+        atc_snapshots = await extract_atc_snapshots(db, conflict_doc_ids)
+        old_res = await db.execute(select(PdfDocument).where(PdfDocument.id.in_(conflict_doc_ids)))
+        old_docs = old_res.scalars().all()
+        for od in old_docs:
+            for p_str in (od.storage_path, od.ocr_storage_path):
+                if p_str:
+                    old_disk_paths.append(p_str)
+        _, affected_fl_codes = await remove_documents_occurrences_batch(db, conflict_doc_ids)
+        await db.execute(
+            delete(OccurrencePdfMapping).where(OccurrencePdfMapping.pdf_document_id.in_(conflict_doc_ids))
+        )
+        await db.execute(delete(PdfDocument).where(PdfDocument.id.in_(conflict_doc_ids)))
+        await db.flush()
+
+    ingest_stats: Dict[str, Any] = {}
+    doc, created, updated, st = await ingest_pdf_file(
+        db,
+        pending_pdf_path,
+        filename,
+        source="MANUAL_UPLOAD",
+        out_stats=ingest_stats,
+    )
+
+    if req.decision == "keep_new" and doc and atc_snapshots:
+        await reapply_atc_snapshots(db, doc.id, atc_snapshots)
+
+    if affected_fl_codes:
+        from app.services.functional_location_service import sync_functional_location_counts
+        await sync_functional_location_counts(db, affected_fl_codes)
+        await db.commit()
+
+    # Safely remove replaced disk files now that DB transaction has committed
+    keep_paths: Set[str] = set()
+    if doc:
+        for kp in (doc.storage_path, doc.ocr_storage_path):
+            if kp:
+                keep_paths.add(os.path.abspath(kp))
+    for old_p in old_disk_paths:
+        if os.path.abspath(old_p) not in keep_paths and os.path.exists(old_p):
+            try:
+                os.remove(old_p)
+            except OSError:
+                pass
+
+    cleanup_pending_conflict(req.pending_id)
+
+    doc_out = None
+    dup_info = None
+    if doc:
+        doc_out = await _build_pdf_document_out(db, doc)
+        if st == "duplicate":
+            dup_info = build_existing_doc_out(doc, doc_out.occurrence_count)
+        if st == "created":
+            await trigger_webhooks(
+                db,
+                "document.ingested",
+                {
+                    "document_id": doc.id,
+                    "filename": doc.filename,
+                    "occurrences_created": created,
+                    "occurrences_updated": updated,
+                    "source": "MANUAL_UPLOAD",
+                },
+            )
+
+    occs_extracted = int(
+        ingest_stats.get("occurrences_extracted", doc_out.occurrence_count if doc_out else 0)
+    )
+    ocr_flag = bool(ingest_stats.get("ocr_applied", doc.ocr_applied if doc else False))
+    parse_warns = list(ingest_stats.get("parse_warnings", doc.parse_warnings if doc else []))
+    lvl, codes, alerts = build_upload_alerts(
+        status=st,
+        occurrences_extracted=occs_extracted,
+        parse_warnings=parse_warns,
+        ocr_applied=ocr_flag,
+        duplicate_of=dup_info,
+    )
+    return UploadResultItem(
+        filename=filename,
+        status=st,
+        document=doc_out,
+        occurrences_created=created,
+        occurrences_updated=updated,
+        occurrences_extracted=occs_extracted,
+        alert_level=lvl,
+        alert_codes=codes,
+        alerts=alerts,
+        parse_warnings=parse_warns,
+        ocr_applied=ocr_flag,
+        duplicate_of=dup_info,
+    )
 
 
 @router.get("/stats", response_model=DocumentStatsOut)
