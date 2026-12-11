@@ -1,7 +1,8 @@
-import React, { Suspense } from 'react'
+import React, { Suspense, useEffect, useState } from 'react'
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ErrorBoundary } from '@/components/common/ErrorBoundary'
+import { EntryBanner } from '@/components/common/EntryBanner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { SidebarProvider } from '@/context/SidebarContext'
 import { WorkspaceLayoutProvider } from '@/context/WorkspaceLayoutContext'
@@ -78,6 +79,24 @@ function PublicOnlyRoute({ children }: { children: React.ReactNode }) {
 }
 
 export function App() {
+  const [showEntryBanner, setShowEntryBanner] = useState<boolean>(() => {
+    try {
+      if (sessionStorage.getItem('atc-skip-entry-banner') === '1') {
+        sessionStorage.removeItem('atc-skip-entry-banner')
+        return false
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return true
+  })
+
+  useEffect(() => {
+    const handleReplay = () => setShowEntryBanner(true)
+    window.addEventListener('atc:replay-entry-banner', handleReplay)
+    return () => window.removeEventListener('atc:replay-entry-banner', handleReplay)
+  }, [])
+
   return (
     <ErrorBoundary fallbackTitle="Falha Crítica na Aplicação ATC Vision">
       <QueryClientProvider client={queryClient}>
@@ -85,6 +104,9 @@ export function App() {
           <TooltipProvider delayDuration={200}>
             <SidebarProvider>
               <WorkspaceLayoutProvider>
+                {showEntryBanner && (
+                  <EntryBanner onComplete={() => setShowEntryBanner(false)} />
+                )}
                 <BrowserRouter>
                   <Suspense fallback={<PageFallback />}>
                     <Routes>

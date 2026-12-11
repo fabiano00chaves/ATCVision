@@ -32,6 +32,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUnauthorizedHandler(() => {
       setUser(null)
       if (window.location.pathname !== '/login') {
+        try {
+          sessionStorage.setItem('atc-skip-entry-banner', '1')
+        } catch {
+          // ignore storage errors
+        }
         window.location.href = '/login'
       }
     })
@@ -48,6 +53,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await authApi.logout()
     } finally {
       setUser(null)
+      try {
+        sessionStorage.setItem('atc-skip-entry-banner', '1')
+      } catch {
+        // ignore storage errors
+      }
       window.location.href = '/login'
     }
   }
