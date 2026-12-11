@@ -156,8 +156,10 @@ export function PdfViewer({
   const containerRef = useRef<HTMLDivElement>(null)
   const pageRefs = useRef<Record<number, HTMLDivElement | null>>({})
   const suppressScrollUntilRef = useRef<number>(0)
+  const scrollRetryTimerRef = useRef<number | null>(null)
   const manualZoomRef = useRef<boolean>(false)
   const [autoFitTick, setAutoFitTick] = useState<number>(0)
+  const [visiblePages, setVisiblePages] = useState<Set<number>>(() => new Set([1, 2, 3]))
 
   // 1. Fetch PDF Binary (with LRU memory cache so revisiting PDFs never re-fetches)
   useEffect(() => {
@@ -269,40 +271,101 @@ export function PdfViewer({
     if (manualZoomRef.current || viewMode !== 'canvas') return
     const targetPage = targetBBoxes[0]?.page || activeMapping?.start_page || currentPage
     const fitted = computeFittedScale(targetPage)
-    if (fitted !== null && Math.abs(fitted - scale) >= 0.02) {
+    if (fitted !== null && Math.abs(fitted - scale) >= 0.03) {
       setScale(fitted)
       setAutoFitTick((t) => t + 1)
     }
   }
 
-  // Re-fit cleanly when container width settles (e.g. cached PDF mount before Panel width settles) or window resizes
+  // Re-fit cleanly when container width settles (debounced to prevent canvas thrashing during panel resize)
   useEffect(() => {
     const el = containerRef.current
     if (!el || viewMode !== 'canvas') return
 
     autoFitCheckRef.current()
 
+    let resizeTimer: number | null = null
+    const scheduleAutoFit = () => {
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer)
+      resizeTimer = window.setTimeout(() => {
+        resizeTimer = null
+        autoFitCheckRef.current()
+      }, 120)
+    }
+
     let ro: ResizeObserver | null = null
     if (typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver(() => {
-        autoFitCheckRef.current()
+        scheduleAutoFit()
       })
       ro.observe(el)
     }
 
     const handleResize = () => {
-      if (el.clientWidth < 768 || window.innerWidth < 768) {
-        fitToWidth(currentPage)
-      } else {
-        autoFitCheckRef.current()
-      }
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer)
+      resizeTimer = window.setTimeout(() => {
+        resizeTimer = null
+        if (el.clientWidth < 768 || window.innerWidth < 768) {
+          fitToWidth(currentPage)
+        } else {
+          autoFitCheckRef.current()
+        }
+      }, 120)
     }
     window.addEventListener('resize', handleResize)
     return () => {
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer)
       ro?.disconnect()
       window.removeEventListener('resize', handleResize)
     }
   }, [viewMode, fetchingBinary, fetchError, !!fileSource])
+
+  // Virtualize PDF <Page> canvases on large documents to prevent browser OOM/tab reload
+  useEffect(() => {
+    const root = containerRef.current
+    if (!root || loading || numPages <= 8 || viewMode !== 'canvas') return
+    if (typeof IntersectionObserver === 'undefined') return
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        setVisiblePages((prev) => {
+          const next = new Set(prev)
+          let changed = false
+          for (const entry of entries) {
+            const p = Number((entry.target as HTMLElement).dataset.pageNumber)
+            if (!p) continue
+            if (entry.isIntersecting) {
+              if (!next.has(p)) {
+                next.add(p)
+                changed = true
+              }
+            } else if (next.has(p)) {
+              next.delete(p)
+              changed = true
+            }
+          }
+          return changed ? next : prev
+        })
+      },
+      { root, rootMargin: '800px 0px', threshold: 0 }
+    )
+
+    for (let p = 1; p <= numPages; p++) {
+      const el = pageRefs.current[p]
+      if (el) observer.observe(el)
+    }
+
+    return () => observer.disconnect()
+  }, [loading, numPages, viewMode, documentId, scale, rotation])
+
+  useEffect(() => {
+    return () => {
+      if (scrollRetryTimerRef.current !== null) {
+        window.clearTimeout(scrollRetryTimerRef.current)
+        scrollRetryTimerRef.current = null
+      }
+    }
+  }, [])
 
   const onDocumentLoadSuccess = ({ numPages }: { numPages: number }) => {
     const initialTargetPage =
@@ -325,6 +388,10 @@ export function PdfViewer({
   }
 
   const scrollToPage = (pageNumber: number, targetBox?: BBox, attempt = 0) => {
+    if (scrollRetryTimerRef.current !== null) {
+      window.clearTimeout(scrollRetryTimerRef.current)
+      scrollRetryTimerRef.current = null
+    }
     if (pageNumber < 1 || (numPages > 0 && pageNumber > numPages)) return
     const el = pageRefs.current[pageNumber]
     if (el && containerRef.current) {
@@ -347,7 +414,10 @@ export function PdfViewer({
       setCurrentPage(pageNumber)
       if (onPageChange) onPageChange(pageNumber)
     } else if (attempt < 8) {
-      setTimeout(() => scrollToPage(pageNumber, targetBox, attempt + 1), 60)
+      scrollRetryTimerRef.current = window.setTimeout(() => {
+        scrollRetryTimerRef.current = null
+        scrollToPage(pageNumber, targetBox, attempt + 1)
+      }, 60)
     }
   }
 
@@ -687,27 +757,42 @@ export function PdfViewer({
                     (b) => b && b.page === pageNum
                   )
 
+                  const shouldRenderPage =
+                    numPages <= 8 ||
+                    visiblePages.has(pageNum) ||
+                    Math.abs(pageNum - currentPage) <= 2 ||
+                    pageBBoxes.length > 0 ||
+                    recordBBoxes.length > 0 ||
+                    activeMapping?.start_page === pageNum
+
                   return (
                     <div
                       key={`doc_${documentId}_p_${pageNum}`}
+                      data-page-number={pageNum}
                       ref={(el) => {
                         pageRefs.current[pageNum] = el
                       }}
-                      style={{ minWidth: `${boxW}px`, minHeight: `${boxH}px` }}
+                      style={{ width: `${boxW}px`, height: `${boxH}px` }}
                       className="relative shadow-md bg-white rounded-xs border border-border shrink-0"
                     >
-                      <Page
-                        pageNumber={pageNum}
-                        scale={scale}
-                        rotate={rotation}
-                        renderAnnotationLayer={false}
-                        renderTextLayer={false}
-                        error={
-                          <div className="p-4 text-center text-xs text-muted-foreground">
-                            Página {pageNum} indisponível
-                          </div>
-                        }
-                      />
+                      {shouldRenderPage ? (
+                        <Page
+                          pageNumber={pageNum}
+                          scale={scale}
+                          rotate={rotation}
+                          renderAnnotationLayer={false}
+                          renderTextLayer={false}
+                          error={
+                            <div className="p-4 text-center text-xs text-muted-foreground">
+                              Página {pageNum} indisponível
+                            </div>
+                          }
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center bg-zinc-100 text-[11px] font-mono text-zinc-400 select-none">
+                          Página {pageNum}
+                        </div>
+                      )}
 
                       {/* Overlay Layer for Bounding Box Highlights */}
                       <div className="absolute inset-0 pointer-events-none overflow-hidden">
